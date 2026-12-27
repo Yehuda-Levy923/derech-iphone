@@ -136,7 +136,8 @@ async function positions() {
   } catch (error) {
     // Without this, every screen would wait for a relay that is down.
     positionsRestUntil = seconds() + REST;
-    setProblem('No live times right now: ' + describe(error));
+    const reason = error.name === 'TypeError' && navigator.onLine ? "the live service isn't answering" : describe(error);
+    setProblem(`No live times right now: ${reason}`);
   }
   return false;
 }
