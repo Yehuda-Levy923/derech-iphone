@@ -23,16 +23,17 @@ async function addresses(query) {
   const near = location.recent(3600) || store.get('lastPlace');
   const url = new URL(ADDRESSES);
   url.search = new URLSearchParams({
-    q: query, limit: 8, bbox: ISRAEL, ...(near && { lat: near.lat.toFixed(2), lon: near.lon.toFixed(2) }),
+    q: query, limit: 8, bbox: ISRAEL, lang: store.get('hebrew') ? 'default' : 'en', ...(near && { lat: near.lat.toFixed(2), lon: near.lon.toFixed(2) }),
   });
   const { features } = await (await fetch(url, { signal: AbortSignal.timeout?.(8000) })).json();
   const seen = new Set();
   return features.filter(({ properties }) => properties.countrycode === 'IL' || properties.countrycode === 'PS')
     .map(({ properties: p, geometry }) => {
       const street = [p.street, p.housenumber].filter(Boolean).join(' ');
-      const name = p.name || street;
+      // Asked for a house, the address says more than the shop that happens to be in it.
+      const name = p.housenumber && query.includes(p.housenumber) ? street : p.name || street;
       return {
-        name, detail: [name === street ? '' : street, p.city || p.town || p.village || p.county].filter(Boolean).join(', '),
+        name, detail: [name === street ? p.name : street, p.city || p.town || p.village || p.county].filter(Boolean).join(', '),
         lat: geometry.coordinates[1], lon: geometry.coordinates[0],
       };
     }).filter(place => place.name && !seen.has(place.name + place.detail) && seen.add(place.name + place.detail));
