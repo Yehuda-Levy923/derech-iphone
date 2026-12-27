@@ -29,7 +29,7 @@ const arrivals = new Map<string, { at: number; visits: unknown[] }>();
 let asks: number[] = [];
 
 async function get(url: string, accept: string): Promise<Response> {
-  const response = await fetch(url, { headers: { accept }, signal: AbortSignal.timeout(12_000) });
+  const response = await fetch(url, { headers: { accept, 'user-agent': 'Derech (personal public transport app)' }, signal: AbortSignal.timeout(12_000) });
   if (!response.ok) throw new Error(`the feed answered ${response.status}`);
   return response;
 }
