@@ -30,5 +30,8 @@ console.log((await js(()=>document.querySelector('.list:not([hidden])')?.innerTe
 await js(()=>document.querySelector('.result').click());await wait(()=>!!document.querySelector('.leg'));await sleep(3500);await shot('5-trip');
 await js(()=>{[...document.querySelectorAll('.list')].pop().scrollTop=99999});await sleep(3000);await shot('6-map');
 await click('Back');await sleep(500);await click('Map');await sleep(5000);await shot('7-buses');
+await click('Route');await sleep(800);await wait(()=>!!document.querySelector('.result'));await click('Start ride');await sleep(2500);await shot('8-ride');
+await js(()=>{document.querySelector('.alarm .button')?.click();return 1});await sleep(600);await shot('9-ride');
+console.log(await js(()=>document.body.innerText.slice(0,300)));
 }catch(e){console.log('FAIL',e.message);await shot('fail').catch(()=>{})}
 await c('DELETE',u).catch(()=>{});d.kill();process.exit(0);
