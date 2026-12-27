@@ -1,0 +1,48 @@
+name: Try
+on:
+  push:
+    branches: [try]
+permissions:
+  contents: read
+jobs:
+  feeds:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - run: |
+          curl -sS -m 20 -D - -o /tmp/a -H 'Origin: https://example.github.io' 'https://photon.komoot.io/api/?q=dizengoff%2050&limit=3&bbox=34.2,29.4,35.95,33.45' | head -20; head -c 900 /tmp/a; echo
+          curl -sS -m 20 -D - -o /tmp/b -H 'Origin: https://example.github.io' 'https://photon.komoot.io/api/?q=%D7%93%D7%99%D7%96%D7%A0%D7%92%D7%95%D7%A3%2050&limit=3&bbox=34.2,29.4,35.95,33.45' | head -1; head -c 900 /tmp/b; echo
+          cat > /tmp/r.mjs <<'X'
+          import {answer} from '/home/runner/work/derech-iphone/derech-iphone/relay/index.ts';
+          const show=async p=>{const r=await answer(new Request('http://x'+p));const b=await r.arrayBuffer();console.log(p,r.status,r.headers.get('x-snapshot'),b.byteLength,b.byteLength<20000?Buffer.from(b).toString().slice(0,500):'');return r};
+          const r=await show('/positions?after=');await show('/positions?after='+r.headers.get('x-snapshot'));await show('/arrivals?stops=21345,6109');
+          X
+          node /tmp/r.mjs
+  iphone:
+    runs-on: macos-15
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: 17, cache: maven, cache-dependency-path: core/pom.xml}
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - name: Start the phone
+        run: |
+          xcrun simctl list devices available | grep -i iphone | head -20
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys;d=json.load(sys.stdin)['devices'];print([x['udid'] for k in sorted(d) if 'iOS' in k for x in d[k] if 'iPhone' in x['name']][-1])")
+          echo "UDID=$UDID" >> $GITHUB_ENV
+          xcrun simctl boot $UDID; sudo safaridriver --enable
+      - run: |
+          (cd core && mvn -B -q package -DskipTests)
+          mkdir -p data && java -cp core/target/classes com.derech.app.Download data/feed.zip && java -cp core/target/classes com.derech.app.BuildTimetable data/feed.zip data && node build.mjs data
+      - run: |
+          xcrun simctl bootstatus $UDID
+          xcrun simctl location $UDID set 32.08,34.78
+          mkdir -p shots; node test/phone.mjs; xcrun simctl io $UDID screenshot shots/device.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: shots, path: shots}
