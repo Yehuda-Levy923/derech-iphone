@@ -1,0 +1,69 @@
+# Builds Derech for iPhone with the newest timetable and puts it online, after every change and every night.
+name: Publish
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '40 1 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: maven
+          cache-dependency-path: core/pom.xml
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build and test the route search
+        run: mvn -B -q package
+        working-directory: core
+      - name: Get the timetable
+        run: |
+          mkdir -p data
+          java -cp core/target/classes com.derech.app.Download data/feed.zip
+          java -cp core/target/classes com.derech.app.BuildTimetable data/feed.zip data
+      - name: Put the site together
+        run: PUBLISHED=$(( $(stat -c %Y data/feed.zip) * 1000 )) node build.mjs data
+      - name: Find a real trip with it
+        run: |
+          node test/smoke.mjs wasm
+          node test/smoke.mjs js
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  publish:
+    needs: build
+    # GitHub only serves sites from public repositories on a free plan.
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+      actions: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
+      - name: Keep the nightly run on
+        # GitHub turns off schedules after 60 days without a commit. Switching it on again restarts the count.
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/publish.yml/enable"
+        env:
+          GH_TOKEN: ${{ github.token }}

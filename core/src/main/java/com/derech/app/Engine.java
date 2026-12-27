@@ -1,0 +1,357 @@
+package com.derech.app;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.List;
+import org.teavm.jso.JSExport;
+import org.teavm.jso.typedarrays.Int8Array;
+
+/** What the page can ask for. Every answer is JSON. */
+public final class Engine {
+    private static Timetable timetable;
+    private static Lines lines;
+    private static Search search;
+    private static TimeChoice timeChoice;
+
+    public static void main(String[] args) {}
+
+    /**
+     * Takes in a file.
+     *
+     * @param about what it belongs to: the time of a snapshot, stop codes or a pair of stops
+     */
+    @JSExport
+    public static String use(String kind, String about, Int8Array data) {
+        try {
+            byte[] bytes = data.copyToJavaArray();
+            switch (kind) {
+                case "timetable":
+                    useTimetable(bytes);
+                    break;
+                case "fares":
+                    Live.fares = Fares.load(bytes);
+                    break;
+                case "delays":
+                    Live.usualDelays = UsualDelays.load(bytes);
+                    break;
+                case "paths":
+                    Footpaths.load(bytes);
+                    Footpaths.apply(timetable);
+                    break;
+                case "positions":
+                    Live.usePositions(timetable, about, bytes);
+                    break;
+                case "arrivals":
+                    Live.useArrivals(new Args("{\"codes\":[" + about + "]}").numbers("codes"), bytes);
+                    break;
+                case "path":
+                    String[] stops = about.split(" ");
+                    Footpaths.add(timetable, Integer.parseInt(stops[0]), Integer.parseInt(stops[1]), bytes);
+                    break;
+                default:
+                    throw new IOException("unknown file " + kind);
+            }
+            return Json.object().put("ok", true).toString();
+        } catch (IOException | RuntimeException e) {
+            return failure(kind, e);
+        }
+    }
+
+    private static void useTimetable(byte[] bytes) throws IOException {
+        Timetable loaded = Timetable.read(ByteBuffer.wrap(bytes));
+        lines = new Lines(loaded);
+        timetable = loaded;
+        search = null;
+        TripViews.clear();
+        Live.reset();
+    }
+
+    /** What the app has learned, to keep for next time: usual delays or walking paths. */
+    @JSExport
+    public static Int8Array keep(String kind) {
+        try {
+            return Int8Array.copyFromJavaArray(
+                    kind.equals("delays") ? Live.usualDelays.save() : Footpaths.save());
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    @JSExport
+    public static String ask(String question, String json) {
+        try {
+            Json answer = answer(question, new Args(json));
+            return answer == null ? "null" : answer.toString();
+        } catch (IOException | RuntimeException e) {
+            return failure(question, e);
+        }
+    }
+
+    private static String failure(String what, Exception e) {
+        return Json.object().put("error", what + ": " + e).toString();
+    }
+
+    private static Json numbers(List<Integer> values) {
+        Json json = Json.array();
+        for (int value : values) {
+            json.add(value);
+        }
+        return json;
+    }
+
+    private static Json answer(String question, Args args) throws IOException {
+        double[] here = args.point("here");
+        String query = args.text("query");
+        BrowseViews browse = new BrowseViews(timetable, lines);
+        switch (question) {
+            case "settings":
+                Settings.read(args);
+                return null;
+            case "problem":
+                Live.problem = args.text("text").length() == 0 ? null : args.text("text");
+                return null;
+            case "prepare":
+                lines.prepareSearch();
+                return null;
+            case "walksChanged":
+                Footpaths.apply(timetable);
+                return null;
+            case "about":
+                return Json.object()
+                        .put("today", IsraelTime.dayOf(Live.now()))
+                        .put("firstDay", Names.formatDate(timetable.baseDay + 1, -9))
+                        .put("trips", timetable.tripStart.length)
+                        .put("lastDay", Names.formatDate(timetable.lastDay(), -9))
+                        .put("daysLeft", timetable.lastDay() - IsraelTime.dayOf(Live.now()))
+                        .put("live", Live.feed() != null)
+                        .put("delays", Live.usualDelays.size);
+            case "places":
+                return browse.places(query, here, args.is("buses"));
+            case "starred":
+                return browse.starred(args.texts("ids"), here);
+            case "lines":
+                return browse.lines(query, here, args.texts("stars"));
+            case "stops":
+                return browse.stops(query, here, args.texts("stars"));
+            case "stopOnMap":
+                return browse.mapStop(args.number("stop", 0), here);
+            case "stopByCode":
+                return Json.object().put("stop", browse.stopByCode(args.number("code", 0)));
+            case "stop":
+                return browse.stop(
+                        args.number("stop", 0),
+                        args.number("day", 0),
+                        args.numbers("lines"),
+                        args.number("max", 40),
+                        here);
+            case "line":
+                return browse.line(
+                        args.text("key"),
+                        args.number("pattern", -1),
+                        args.number("way", 0),
+                        args.number("stop", -1),
+                        args.number("day", 0));
+            case "run":
+                return browse.run(
+                        args.number("line", 0),
+                        args.number("trip", 0),
+                        args.number("day", 0),
+                        args.number("position", 0));
+            case "busLines":
+                return browse.nextBusLines(
+                        query, args.number("stop", -1), here, args.texts("kept"), args.texts("recent"));
+            case "busStops":
+                return browse.nextBusStops(query, here);
+            case "lineStops":
+                return browse.lineStops(args.text("key"), query, args.number("way", 0), here);
+            case "nextTimes":
+                return browse.nextTimes(
+                        args.text("key"), args.number("stop", -1), args.number("way", -1), args.text("id"), here);
+            case "area":
+                return MapViews.area(timetable, args.point("box"), args.is("stops"), args.is("buses"));
+            case "pattern":
+                return MapViews.pattern(
+                        timetable,
+                        args.number("pattern", 0),
+                        args.number("trip", -1),
+                        args.number("day", 0),
+                        Live.now());
+            case "time":
+                return time(args);
+            default:
+                return answerAboutTrips(question, args, here);
+        }
+    }
+
+    private static Json answerAboutTrips(String question, Args args, double[] here) throws IOException {
+        RoadViews road = new RoadViews(timetable, lines);
+        TripViews.Open open = TripViews.byId(args.number("trip", 0));
+        switch (question) {
+            case "search":
+                search = new Search(timetable, args);
+                search.run();
+                return searchState();
+            case "searchAgain":
+                search.run();
+                return searchState();
+            case "compare":
+                search.compare(args.number("aim", 0));
+                return null;
+            case "changeAim":
+                search = search.withAim(args);
+                return searchState();
+            case "findTremps":
+                search.findTremps();
+                return null;
+            case "results":
+                return search.view(args.is("finished"));
+            case "runs":
+                return road.runs(args.text("query"), args);
+            case "wayOn":
+                TripViews.Open on =
+                        road.wayOn(args.number("index", 0), here, args.point("to"), args.text("name"));
+                return on == null ? null : Json.object().put("trip", on.id);
+            case "lift":
+                return road.lift(args);
+            case "lastWayHome":
+                return road.lastWayHome(args.point("from"), args.point("home"), args.text("name"));
+            case "openTrip":
+                TripCodec.SavedTrip saved = TripCodec.decode(timetable, args.text("saved"));
+                return saved == null
+                        ? null
+                        : Json.object().put("trip", TripViews.open(saved.trip, saved.ends, saved.name).id);
+            case "resumeRide":
+                return Json.object().put("ok", Ride.restore(timetable, args.text("saved")));
+            default:
+                return open == null ? answerAboutRide(question, args) : answerAboutTrip(question, args, open);
+        }
+    }
+
+    private static Json searchState() {
+        Json walks = Json.array();
+        for (int[] walk : search.unknownWalks()) {
+            walks.add(walk(walk));
+        }
+        return Json.object().put("codes", numbers(search.stopCodes())).put("walks", walks);
+    }
+
+    /** Two stops whose walking path isn't known yet, with their places. */
+    private static Json walk(int[] stops) {
+        return Json.object()
+                .put("stops", stops[0] + " " + stops[1])
+                .put("from", place(stops[0]))
+                .put("to", place(stops[1]));
+    }
+
+    private static Json place(int stop) {
+        return Json.array().add(timetable.stopLat[stop] / 1e6).add(timetable.stopLon[stop] / 1e6);
+    }
+
+    private static Json answerAboutTrip(String question, Args args, TripViews.Open open) {
+        switch (question) {
+            case "trip":
+                List<Integer> codes = new ArrayList<>();
+                TripViews.addCodes(timetable, open.trip, codes, true, Live.now());
+                return TripViews.trip(timetable, lines, open, Live.now())
+                        .put("codes", numbers(codes))
+                        .put("saved", TripCodec.encode(timetable, open.trip, open.name, open.ends));
+            case "ifMissed":
+                return Json.object()
+                        .put(
+                                "changed",
+                                TripViews.loadAlternative(timetable, open, args.number("leg", 0), Live.now()));
+            case "onward":
+                Trip way = TripViews.onward(timetable, open, Live.now());
+                return way == null
+                        ? null
+                        : Json.object()
+                                .put("trip", TripViews.open(way, open.ends, open.name).id)
+                                .put("text", Rerouter.describe(timetable, way, true));
+            case "share":
+                return Json.object().put("text", TripViews.share(timetable, open));
+            case "startRide":
+                Ride.start(timetable, open, args.is("aboard"));
+                return ride();
+            default:
+                return answerAboutRide(question, args);
+        }
+    }
+
+    private static Json answerAboutRide(String question, Args args) {
+        Ride ride = Ride.current;
+        if (ride == null) {
+            return null;
+        }
+        ride.locate(args);
+        switch (question) {
+            case "ride":
+                break;
+            case "rideNews":
+                ride.refresh();
+                break;
+            case "boarded":
+                ride.boarded();
+                break;
+            case "missed":
+                ride.missed();
+                ride.refresh();
+                break;
+            case "gotOff":
+                ride.left();
+                break;
+            case "takeBetterWay":
+                ride.takeBetterWay();
+                break;
+            case "endRide":
+                Ride.current = null;
+                return null;
+            default:
+                throw new IllegalArgumentException("unknown question");
+        }
+        return ride();
+    }
+
+    private static Json ride() {
+        Ride ride = Ride.current;
+        ride.check();
+        return ride.view().put("codes", numbers(ride.stopCodes()));
+    }
+
+    /** The time picker: opened at a time, or after one of its wheels moved. */
+    private static Json time(Args args) {
+        long now = Live.now();
+        if (args.has("at")) {
+            timeChoice = new TimeChoice(now, timetable.lastDay(), args.time("at"));
+        } else if (args.has("day")) {
+            timeChoice.selectDay(args.number("day", 0));
+        } else if (args.has("hour")) {
+            timeChoice.selectHour(args.number("hour", 0));
+        } else if (args.has("minute")) {
+            timeChoice.minute = args.number("minute", 0);
+        }
+        long at = timeChoice.selected();
+        String when = IsraelTime.formatDayAndTime(at, now);
+        int days = IsraelTime.dayOf(at) - IsraelTime.dayOf(now);
+        return Json.object()
+                .put("days", texts(timeChoice.dayNames()))
+                .put("day", timeChoice.day)
+                .put("hours", texts(timeChoice.hourNames()))
+                .put("hour", timeChoice.hour)
+                .put("minutes", texts(timeChoice.minuteNames()))
+                .put("minute", timeChoice.minute)
+                .put("at", at)
+                .put("when", when.startsWith("To") ? "t" + when.substring(1) : when)
+                .put("name", when)
+                .put("in", days < 2 ? "in " + Names.formatMinutes(Math.max(60, at - now)) : "in " + days + " days")
+                .put("warning", ServiceGaps.warningFor(timetable, at));
+    }
+
+    private static Json texts(String[] texts) {
+        Json json = Json.array();
+        for (String text : texts) {
+            json.add(text);
+        }
+        return json;
+    }
+}
