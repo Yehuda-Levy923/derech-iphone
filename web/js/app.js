@@ -6,7 +6,7 @@ import * as route from './route.js';
 import * as browse from './browse.js';
 import * as maps from './maps.js';
 
-export const version = '1.1';
+export const version = '1.2';
 
 const TABS = [['Route', route], ['Lines & stops', browse], ['Map', maps]];
 const CHECK_EVERY = 3600;
@@ -49,7 +49,7 @@ function openFirst() {
   const content = h('div.first');
   const screen = { element: h('div', null, h('div.list', null, content)) };
   const draw = (...rest) => replace(content, h('h1', null, 'Derech'),
-    h('p', null, "The fastest way there by bus, train and light rail, with prices."), rest);
+    h('p', null, "The fastest way there by bus, train and light rail, with live times and prices."), rest);
   const install = !isInstalled && h('div.block', { style: 'margin:12px 0' },
     h('div.medium', null, 'To keep it on your phone like an app:'),
     h('div', null, "1. Tap Share, the square with an arrow. On some iPhones it's under ⋯"),

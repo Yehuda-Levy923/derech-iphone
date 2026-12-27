@@ -13,7 +13,7 @@ const PAGE = 'https://yehuda-levy923.github.io';
 const SNAPSHOT = /^\d{4}\/\d{2}\/\d{2}\/\d{2}\/\d{2}$/;
 const STATUS_KEPT = 10_000;
 // A phone asks for one snapshot a minute. Far more than that isn't Derech, and would use up the free plan.
-const MOST_A_MINUTE = 60;
+const MOST_A_MINUTE = 20;
 
 const HEADERS = {
   'access-control-allow-origin': PAGE,
