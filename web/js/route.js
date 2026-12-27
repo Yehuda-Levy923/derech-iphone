@@ -1,6 +1,6 @@
 // The first screen, and the results of a search.
 import { h, replace, stop, chips, mark, button, icon, segments, open } from './ui.js';
-import { ask, askLive, now, freshPositions, freshArrivals, freshWalks, useSettings } from './core.js';
+import { ask, askLive, now, freshPositions, freshWalks, useSettings } from './core.js';
 import * as store from './store.js';
 import * as location from './location.js';
 import { placeFinder, choosePlace, placeName, pointOf, HERE, boardRow } from './places.js';
@@ -238,7 +238,6 @@ async function search(fresh) {
     if (fresh) await show(false);
     if (near) {
       if (await freshPositions()) found = await searchAgain(current, found);
-      if (current() && await freshArrivals(found.codes)) found = await searchAgain(current, found);
       if (!current()) return;
       await show(false);
     }
@@ -347,7 +346,7 @@ function drawResults() {
     others.length > 0 && h('div.section', null, 'Other ways'),
     h('div.divided', null, others.map(otherResult)),
     best.rides > 0 && h('div.pad.muted', { style: 'font-size:13px' }, h('span.live', null, '● live'), '     ○ timetable only',
-      RELAY && busy && '     Checking live buses…'),
+      busy && RELAY ? '     Checking live buses…' : results.problem && h('div', null, results.problem)),
     mode !== ARRIVE_BY && button('Later', () => {
       const last = Math.max(0, ...results.results.filter(trip => !trip.fewerRides && trip.rides).map(trip => trip.departure));
       if (!last) return;

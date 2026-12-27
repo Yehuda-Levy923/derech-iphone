@@ -42,7 +42,6 @@ export async function update() {
 }
 
 export const freshPositions = () => run('positions');
-export const freshArrivals = codes => codes?.length ? run('arrivals', codes) : Promise.resolve(false);
 export const freshWalks = pairs => get('footpaths') && pairs?.length ? run('walks', pairs) : Promise.resolve(false);
 
 /**
@@ -54,10 +53,7 @@ export async function askLive(question, args, render, current = () => true) {
   const show = async () => {
     const answer = await ask(question, args());
     if (current()) render(answer);
-    return answer;
   };
-  const answer = await show();
-  if (!current()) return;
-  const [moved, predicted] = await Promise.all([freshPositions(), freshArrivals(answer?.codes)]);
-  if ((moved || predicted) && current()) await show();
+  await show();
+  if (current() && await freshPositions() && current()) await show();
 }

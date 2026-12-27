@@ -192,7 +192,7 @@ final class Search {
         } else if (daysLeft < 3) {
             json.put("notice", "The timetable runs out on " + Names.formatDate(timetable.lastDay(), -9) + ".");
         }
-        return json.put("comparison", comparison()).put("tremps", tremps(now));
+        return json.put("problem", isNear() ? Live.problem : null).put("comparison", comparison()).put("tremps", tremps(now));
     }
 
     private String noResults() {

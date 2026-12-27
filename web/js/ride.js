@@ -1,6 +1,6 @@
 // Following a ride: what to do now, and alerts when it's time to leave, get on and get off.
 import { h, replace, badge, mark, button, icon, open, page, back, top, toast } from './ui.js';
-import { ask, now, freshPositions, freshArrivals } from './core.js';
+import { ask, now, freshPositions } from './core.js';
 import * as store from './store.js';
 import * as location from './location.js';
 import { TileMap, drawAnswer, allPoints } from './map.js';
@@ -68,7 +68,7 @@ async function look() {
   update(await ask('ride', place()));
   if (now() - newsAt < NEWS_EVERY || !view) return;
   newsAt = now();
-  await Promise.all([freshPositions(), freshArrivals(view.codes)]);
+  await freshPositions();
   if (view && !view.over) update(await ask('rideNews', place()));
 }
 

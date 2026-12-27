@@ -58,7 +58,7 @@ node test/smoke.mjs                   # finds a real trip with it
 
 - `core` is the Android app's route search in Java. [TeaVM](https://teavm.org) compiles it to WebAssembly, and to JavaScript for iPhones older than iOS 18.2. `Engine` lists everything the pages can ask it.
 - `web` holds the pages. `engine/worker.js` runs the route search and downloads what it needs.
-- `relay` passes the two live feeds on, because web pages aren't allowed to read them directly. Its address goes in `web/js/config.js`. Without one, Derech shows timetable times only.
+- `relay` passes the feed of bus positions on, because web pages aren't allowed to read it directly. Its address goes in `web/js/config.js`. Without one, Derech shows timetable times only.
 - `.github/workflows/publish.yml` builds everything and puts it online after each change and every night.
 
 ## Data
@@ -66,7 +66,6 @@ node test/smoke.mjs                   # finds a real trip with it
 - Timetable: [Ministry of Transport](https://gtfs.mot.gov.il/), with [Mobility Database](https://mobilitydatabase.org) as a backup
 - Prices: the Ministry's fare files, checked against its [price list](https://bus.gov.il/FaresDistance)
 - Live positions: [Open Bus](https://open-bus-siri-requester.hasadna.org.il/) by Hasadna
-- Predicted arrivals: [curlbus](https://curlbus.app/)
 - Walking directions: the [OpenStreetMap routing server](https://routing.openstreetmap.de) run by FOSSGIS
 - Addresses: [Photon](https://photon.komoot.io) by komoot
 - Maps: © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors

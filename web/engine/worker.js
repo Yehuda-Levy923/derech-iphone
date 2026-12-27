@@ -4,15 +4,16 @@ import { RELAY } from '../js/config.js';
 const ROUTER = 'https://routing.openstreetmap.de/routed-foot/route/v1/driving/';
 const DATA = new URL('../data/', import.meta.url);
 const OFFLINE = 'no connection';
+const REST = 90;
 
 let engine;
 let files; // where downloads are kept
 let positionsAskedAt = 0;
+let positionsRestUntil = 0;
 let snapshot = '';
 let problem = '';
 let delaysKeptAt = 0;
 let routerAskedAt = 0;
-const arrivalsAskedAt = new Map();
 
 const seconds = () => Date.now() / 1000;
 const wait = ms => new Promise(done => setTimeout(done, ms));
@@ -70,7 +71,8 @@ async function loadTimetable() {
   }
   snapshot = '';
   positionsAskedAt = 0;
-  arrivalsAskedAt.clear();
+  positionsRestUntil = 0;
+  problem = '';
   return info;
 }
 
@@ -118,10 +120,10 @@ async function positions() {
     setProblem("Live times aren't switched on yet, so these are timetable times.");
     return false;
   }
-  if (seconds() - positionsAskedAt < 28) return false;
+  if (seconds() - positionsAskedAt < 28 || seconds() < positionsRestUntil) return false;
   positionsAskedAt = seconds();
   try {
-    const response = await get(`${RELAY}/positions?after=${snapshot}`);
+    const response = await get(`${RELAY}/positions?after=${snapshot}`, { timeout: 8000 });
     if (response.status !== 204) {
       const id = response.headers.get('x-snapshot');
       use('positions', id, await response.arrayBuffer());
@@ -132,6 +134,8 @@ async function positions() {
     }
     setProblem(ask('about').live ? '' : 'The live feed stopped updating');
   } catch (error) {
+    // Without this, every screen would wait for a relay that is down.
+    positionsRestUntil = seconds() + REST;
     setProblem('No live times right now: ' + describe(error));
   }
   return false;
@@ -141,21 +145,6 @@ function keepDelays() {
   if (seconds() - delaysKeptAt < 600) return;
   delaysKeptAt = seconds();
   store('delays', engine.keep('delays'));
-}
-
-/** Gets predictions for these stops. Answers whether there are new ones. */
-async function arrivals(codes) {
-  const wanted = codes.filter(code => code > 0 && seconds() - (arrivalsAskedAt.get(code) || 0) > 25).slice(0, 30);
-  if (!RELAY || !wanted.length) return false;
-  wanted.forEach(code => arrivalsAskedAt.set(code, seconds()));
-  try {
-    const response = await get(`${RELAY}/arrivals?stops=${wanted.join(',')}`, { timeout: 10000 });
-    use('arrivals', wanted.join(','), await response.arrayBuffer());
-    return true;
-  } catch {
-    // Positions still give live times.
-    return false;
-  }
 }
 
 /** Looks up the streets between pairs of stops. Answers whether any were found. */
@@ -203,7 +192,6 @@ const jobs = {
     use('delays', '', new ArrayBuffer(0));
   },
   positions,
-  arrivals,
   walks,
 };
 

@@ -159,12 +159,12 @@ const ABOUT = [
   ['Live times', RELAY
     ? `● live: the bus or train is reporting now.
 ○ timetable: it isn't, so it may be late or not come.
-Jerusalem's light rail, the Carmelit and Haifa's cable car never report.`
+Trains rarely report. Jerusalem's light rail, the Carmelit and Haifa's cable car never do.`
     : "They aren't on yet in this version. All times are from the timetable, so a bus may be late or not come."],
   ['Prices', 'For paying ride by ride. “About” means the price could be one step higher or lower.'],
   ['Estimates', `The chance of missing a bus ${RELAY ? 'comes from live times and usual delays' : 'comes from how late buses usually run'}. Walks go by the streets where those are known. Other walks are the straight line plus 30%.`],
   ['Privacy', "No ads and no account, and nothing about you is collected. Routes are worked out on your phone. Derech sends the address you type to Photon, with roughly where you are. It asks a walking server about the way between two stops, OpenStreetMap for the map, and GitHub for new versions and timetables."],
-  ['Sources', `Timetable and prices: Israel's Ministry of Transport.${RELAY && ' Live times: the Ministry, through Open Bus and curlbus.app.'}
+  ['Sources', `Timetable and prices: Israel's Ministry of Transport.${RELAY && ' Live times: the Ministry, through Open Bus.'}
 Map: © OpenStreetMap contributors. Walking paths: FOSSGIS. Addresses: Photon by komoot.`],
 ];
 
