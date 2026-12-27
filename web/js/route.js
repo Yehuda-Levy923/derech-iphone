@@ -1,5 +1,5 @@
 // The first screen, and the results of a search.
-import { h, replace, stop, chips, mark, button, icon, segments, open, toast } from './ui.js';
+import { h, replace, stop, chips, mark, button, icon, segments, open } from './ui.js';
 import { ask, askLive, now, freshPositions, freshArrivals, freshWalks, useSettings } from './core.js';
 import * as store from './store.js';
 import * as location from './location.js';
@@ -9,9 +9,10 @@ import { openTrip } from './trip.js';
 import { startRide, rideNow, resumeRide } from './ride.js';
 import { openAboard, openLift, openTremp } from './road.js';
 import { openNextBus, openNextTimes } from './nextbus.js';
-import { openSettings } from './settings.js';
+import { openSettings, openTimetable } from './settings.js';
+import { RELAY } from './config.js';
+import { offered, aimOf, usualAim, searchOrder } from './aims.js';
 
-const AIMS = ['Fastest', 'Least walking', 'Fewest changes', 'Safest', 'Easiest'];
 const LEAVE_NOW = 0;
 const LEAVE_AT = 1;
 const ARRIVE_BY = 2;
@@ -23,6 +24,8 @@ let to = null;
 let mode = LEAVE_NOW;
 let chosen = null; // the time picked: { at, name }
 let aim = null; // picked for this search only
+let asked = null; // the last question to the route search
+let searchedWith = '';
 let results = null;
 let message = '';
 let ends = null;
@@ -31,12 +34,14 @@ let searchedAt = 0;
 let busy = false;
 let finder = null;
 let resultsList = null;
+let aimRow = null;
 let following = null;
 
 export function shown() {
   if (location.wasAsked()) following ||= location.follow();
-  if (to) refresh();
-  else renderStart();
+  if (!to) renderStart();
+  else if (searchedWith && searchedWith !== searchSettings()) again();
+  else refresh();
 }
 
 export function hidden() {
@@ -45,6 +50,11 @@ export function hidden() {
 }
 
 export const isIdle = () => !to;
+
+const chosenAim = () => aim === null ? usualAim() : aimOf(aim);
+
+/** Everything set that changes which routes are found. */
+const searchSettings = () => JSON.stringify(['walk', 'pace', 'change', 'trains', 'discount', 'aim'].map(store.get));
 
 export function refresh() {
   if (!to) return renderStrip();
@@ -132,6 +142,8 @@ export function goTo(place, start) {
   aim = null;
   mode = LEAVE_NOW;
   results = null;
+  asked = null;
+  aimRow = null;
   message = '';
   renderSearch();
   search(true);
@@ -160,6 +172,8 @@ function renderSearch() {
 
 function again() {
   results = null;
+  asked = null;
+  aimRow = null;
   message = '';
   renderSearch();
   search(true);
@@ -206,6 +220,9 @@ async function search(fresh) {
   ends = [...start, ...goal];
   const when = mode === LEAVE_NOW ? now() : chosen.at;
   const near = Math.abs(when - now()) < 7200;
+  const used = chosenAim().id;
+  searchedWith = searchSettings();
+  asked = { from: start, to: goal, name: to.here ? 'where you are' : to.name, when, arriveBy: mode === ARRIVE_BY, aim: used };
   const show = async finished => {
     const answer = await ask('results', { finished });
     if (!current()) return;
@@ -216,10 +233,7 @@ async function search(fresh) {
     renderResults();
   };
   try {
-    let found = await ask('search', {
-      from: start, to: goal, name: to.here ? 'where you are' : to.name, when, arriveBy: mode === ARRIVE_BY,
-      aim: aim ?? store.get('aim'),
-    });
+    let found = await ask('search', { ...asked, again: !fresh });
     if (!current()) return;
     if (fresh) await show(false);
     if (near) {
@@ -228,10 +242,10 @@ async function search(fresh) {
       if (!current()) return;
       await show(false);
     }
-    await finish(current, show);
+    await finish(used, current, show);
     if (current() && await freshWalks(found.walks)) {
-      await searchAgain(current, found);
-      await finish(current, show);
+      await searchAgain(current, found, true);
+      await finish(used, current, show);
     }
   } catch (error) {
     if (!current()) return;
@@ -245,28 +259,45 @@ async function search(fresh) {
   }
 }
 
-const searchAgain = (current, before) => current() ? ask('searchAgain') : before;
+const searchAgain = (current, before, walks = false) => current() ? ask('searchAgain', { walks }) : before;
 
-async function finish(current, show) {
-  for (let i = 0; i < AIMS.length && current(); i++) await ask('compare', { aim: i });
-  if (current()) await show(true);
+/** Works out every kind of route, and shows each as it is found. */
+async function finish(used, current, show) {
+  for (const id of searchOrder(used)) {
+    if (!current()) return;
+    await ask('compare', { aim: id });
+    if (current()) await show(false);
+  }
+  for (let more = true; more && current();) {
+    ({ more } = await ask('addCheapest'));
+    if (current()) await show(!more);
+  }
   if (current() && store.get('tremp')) {
     await ask('findTremps');
     if (current()) await show(true);
   }
 }
 
+/** Shows what is already known for another kind of route, and then looks further. */
 async function changeAim(next) {
   aim = next;
-  results = null;
-  message = 'Working out the best way…';
+  message = '';
   resultsList.scrollTop = 0;
-  await search(true);
+  if (!asked) return again();
+  const mine = ++turn;
+  await ask('changeAim', { ...asked, aim: next });
+  const known = await ask('results', { finished: false });
+  if (mine !== turn || !to) return;
+  results = known;
+  if (!known.results.length) message = 'Working out the best way…';
+  renderResults();
+  search(false);
 }
 
 function renderResults() {
   if (!to || !resultsList) return;
   const scroll = resultsList.scrollTop;
+  const aimScroll = aimRow ? aimRow.scrollLeft : -1;
   const riding = rideNow();
   replace(resultsList,
     riding && h('button.block.strong', { onclick: () => resumeRide() },
@@ -274,37 +305,49 @@ function renderResults() {
     h('div', { style: 'height:12px' }),
     segments(['Leave now', 'Leave at', 'Arrive by'], mode, setMode),
     mode !== LEAVE_NOW && h('button.button', { style: 'margin-top:2px', onclick: () => setMode(mode) }, chosen.name, '  ▾'),
-    message && h('div', { style: 'padding:28px 16px 0;font-size:18px' }, message),
+    drawAims(),
+    message && h('div', { style: 'padding:28px 16px 14px;font-size:18px' }, message),
+    message && results?.outdated && timetableButton(),
     results && drawResults());
   resultsList.scrollTop = scroll;
+  if (aimScroll < 0) {
+    const on = aimRow.querySelector('.on');
+    if (on) aimRow.scrollLeft = on.offsetLeft - 60;
+  } else {
+    aimRow.scrollLeft = aimScroll;
+  }
+}
+
+const timetableButton = () => button('Update the timetable', openTimetable);
+
+/** The kinds of route to choose from, each with when it gets there. */
+function drawAims() {
+  const chosen = chosenAim();
+  aimRow = h('div.aims', null, offered().map(({ id, name }) =>
+    h('button', { class: id === chosen.id ? 'on' : '', 'aria-pressed': String(id === chosen.id), onclick: () => { if (id !== chosen.id) changeAim(id); } },
+      h('div.medium', null, name), h('div.small', null, results?.choices.find(choice => choice.aim === id)?.result || '…'))));
+  return [aimRow, chosen !== usualAim() && button(`Always start with ${chosen.name.toLowerCase()}`, () => {
+    store.set('aim', chosen.id);
+    useSettings();
+    searchedWith = searchSettings();
+    renderResults();
+  })];
 }
 
 function drawResults() {
   const [best, ...others] = results.results;
   if (!best) return null;
-  const used = results.aim;
   return [
-    results.notice && h('div.pad.bad.medium', null, results.notice),
+    results.notice && [h('div.pad.medium', { class: results.outdated ? 'bad' : 'warn', style: 'padding-bottom:0' }, results.notice), timetableButton()],
     topResult(best),
     best.rides > 0 && best.departure - now() < 7200 && h('button.button.main', { style: 'margin-top:0', onclick: () => startRide(best.id) }, 'Start ride'),
     results.tremps?.map(offer => h('button.block', { onclick: () => openTremp(offer) },
       h('div.medium.accent', null, offer.title), h('div.small', null, offer.text))),
-    results.tremps?.length === 0 && h('div.pad.small.muted', null, 'Trempim: no stop on this way where one beats the bus.'),
-    used !== store.get('aim') && button(`Always start with ${AIMS[used].toLowerCase()}`, async () => {
-      store.set('aim', used);
-      await useSettings();
-      toast(`${AIMS[used]} comes first from now on`);
-      renderResults();
-    }),
-    results.also && h('div.pad.small.muted', null, results.also),
-    results.choices?.length > 0 && h('div.divided', { style: 'margin-top:6px' }, results.choices.map(choice =>
-      h('button.item.row.top', { onclick: () => changeAim(choice.aim) },
-        h('div.grow', null, h('div.medium', { style: 'font-size:18px' }, choice.name), h('div.small.muted', null, choice.cost)),
-        choice.fare && h('span.price', null, choice.fare.text), h('span.muted', null, '›')))),
+    results.tremps?.length === 0 && h('div.pad.small.muted', null, 'No tremp beats the bus on this way.'),
     others.length > 0 && h('div.section', null, 'Other ways'),
     h('div.divided', null, others.map(otherResult)),
     best.rides > 0 && h('div.pad.muted', { style: 'font-size:13px' }, h('span.live', null, '● live'), '     ○ timetable only',
-      busy && '     Checking live buses…'),
+      RELAY && busy && '     Checking live buses…'),
     mode !== ARRIVE_BY && button('Later', () => {
       const last = Math.max(0, ...results.results.filter(trip => !trip.fewerRides && trip.rides).map(trip => trip.departure));
       if (!last) return;
@@ -324,8 +367,7 @@ function warnings(trip) {
 
 function topResult(trip) {
   return h('button.result', { onclick: () => openTrip(trip.id) },
-    results.aim !== 0 && h('div.accent.medium', { style: 'font-size:17px' }, results.aimName),
-    results.cost && h('div.muted', { style: 'font-size:15px;margin-bottom:6px' }, results.cost),
+    results.comparison && h('div.muted', { style: 'font-size:15px;margin-bottom:6px' }, results.comparison),
     h('div.row', { style: 'align-items:flex-end' }, h('div.length.grow', null, trip.duration),
       h('div.end', null, h('div.small.muted', null, 'arrive'), h('div.arrive', null, trip.arrive))),
     h('div.row', { style: 'align-items:flex-end' }, h('div.grow', null, chips(trip.chips)),

@@ -34,8 +34,14 @@ final class Settings {
         options.changeSeconds = changeSeconds;
         options.trains = trains;
         options.speed = speed();
-        options.aim = aim;
+        options.aim = usable(aim);
+        options.fareProfile = discount;
         return options;
+    }
+
+    /** Without prices there is no cheapest route to look for. */
+    static int usable(int aim) {
+        return aim == Planner.CHEAP && discount == Fares.HIDDEN ? Planner.FAST : aim;
     }
 
     static double speed() {

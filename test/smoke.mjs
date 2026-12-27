@@ -36,7 +36,7 @@ if (daysLeft < 5) throw new Error(`the timetable only covers ${daysLeft} more da
 const tuesday = new Date((today + 1 + ((4 - today) % 7 + 7) % 7) * 86400000);
 const when = tuesday.getTime() / 1000 + 6 * 3600;
 ask('search', { from: [32.08, 34.78], to: [31.789, 35.203], name: 'Jerusalem', when, aim: 0 });
-for (let aim = 0; aim < 5; aim++) ask('compare', { aim });
+for (let aim = 0; aim < 6; aim++) ask('compare', { aim });
 const [best] = ask('results', { finished: true }).results;
 if (!best) throw new Error('no way from Tel Aviv to Jerusalem');
 const minutes = (best.arrival - best.departure) / 60;

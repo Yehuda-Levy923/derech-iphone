@@ -73,7 +73,7 @@ final class TripCodec {
             }
             saved.trip = new Trip();
             if (header.length > 4) {
-                saved.trip.aim = Math.max(0, Math.min(Planner.EASY, Integer.parseInt(header[4])));
+                saved.trip.aim = Math.max(0, Math.min(Planner.AIMS - 1, Integer.parseInt(header[4])));
             }
             Map<Integer, List<Integer>> linesByRoute = LiveFeed.linesByRoute(timetable);
             for (int i = 2; i < rows.length; i++) {

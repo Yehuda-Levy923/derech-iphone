@@ -555,13 +555,12 @@ final class BrowseViews {
                         departures.isEmpty()
                                 ? null
                                 : departures.size()
-                                        + " departures. Tap one to see every stop."
+                                        + " departures. Tap one for its stops."
                                         + (hasLive
-                                                ? " Green ● is live, with the live time under the scheduled one. The"
-                                                        + " rest are scheduled only."
-                                                : " All of these are scheduled only: nothing is live for them now.")
+                                                ? " ● is live, the rest are from the timetable."
+                                                : " None are live now.")
                                         + (hasOther
-                                                ? " * drives a different route or starts somewhere else."
+                                                ? " * goes a different way."
                                                 : ""));
     }
 

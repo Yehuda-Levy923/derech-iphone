@@ -24,6 +24,8 @@ final class Planner {
     static final int CHANGES = 2;
     static final int SAFE = 3;
     static final int EASY = 4;
+    static final int CHEAP = 5;
+    static final int AIMS = 6;
 
     private static final LowerBounds[] BOUNDS_CACHE = new LowerBounds[10];
     private static int boundsCached;
@@ -49,6 +51,10 @@ final class Planner {
     static final int MISS_WEIGHT = 5;
     static final int MISS_COST = 1800;
     static final int STRANDED_SECONDS = 6 * 3600;
+    // How much later than the fastest a cheaper route may arrive.
+    static final int CHEAP_SECONDS = 5400;
+    // How closely the latest departure of a cheaper route is looked for.
+    private static final int CHEAP_LEAVE_SECONDS = 180;
     // Transfer cost when walking or ease matters more.
     static final int SMALL_CHANGE_COST = 300;
     // How many feeder buses to try per transfer in a backward search.
@@ -94,7 +100,7 @@ final class Planner {
     private final IntList walkTime = new IntList(4096);
     private final IntList walkRide = new IntList(4096);
     private final IntList walkMetres = new IntList(4096);
-    private final IntList rideStop = new IntList(4096);
+    final IntList rideStop = new IntList(4096);
     private final IntList rideTime = new IntList(4096);
     private final IntList rideTrip = new IntList(4096);
     private final IntList rideLine = new IntList(4096);
@@ -106,24 +112,28 @@ final class Planner {
     private final IntList nearby = new IntList(512);
 
     // Results of findTrip.
-    private int foundTrip;
-    private int foundDay;
-    private int foundDelay;
-    private int foundTime;
+    int foundTrip;
+    int foundDay;
+    int foundDelay;
+    int foundTime;
     private int foundPassed;
 
     private LiveTrip[] liveOnLine;
     private final int[] dayShifts = new int[3];
     private final DayTrips[][] dayTrips = new DayTrips[3][];
 
-    private final IntList markedStops = new IntList(8192);
-    private final IntList newlyMarked = new IntList(8192);
-    private final IntList lineQueue = new IntList(4096);
+    final IntList markedStops = new IntList(8192);
+    final IntList newlyMarked = new IntList(8192);
+    final IntList lineQueue = new IntList(4096);
 
     // Pairs of stop and time to start from instead of a point.
-    private int[] startSeeds;
+    int[] startSeeds;
+    // What was paid to reach each of them, or null if that is unknown.
+    Fares.Price[] seedPrices;
+    // When a free change from rides before the search ends.
+    int startFreeUntil = FareSearch.NEVER;
     // Margin before the first ride.
-    private int firstChangeSeconds;
+    int firstChangeSeconds;
 
     UsualDelays usualDelays;
     // Decides how much to trust live times. 0 means the time searched for.
@@ -174,7 +184,7 @@ final class Planner {
     private int earliestArrival;
     private int earliestRide;
 
-    private final Walks walks = new Walks();
+    final Walks walks = new Walks();
 
     // Trips being followed along the current line.
     private Boarded[] boarded = new Boarded[32];
@@ -204,6 +214,8 @@ final class Planner {
         boolean trains = true;
         boolean buses = true;
         int aim = FAST;
+        // What the passenger pays, one of the profiles in {@link Fares}.
+        int fareProfile = Fares.FULL;
 
         Options withAim(int aim) {
             Options options = new Options();
@@ -212,12 +224,13 @@ final class Planner {
             options.changeSeconds = changeSeconds;
             options.trains = trains;
             options.buses = buses;
+            options.fareProfile = fareProfile;
             options.aim = aim;
             return options;
         }
     }
 
-    private boolean isCancelled() {
+    boolean isCancelled() {
         return cancelled || parent != null && parent.cancelled;
     }
 
@@ -431,7 +444,7 @@ final class Planner {
         return walks;
     }
 
-    private static final class Arrival {
+    static final class Arrival {
         final int rides;
         final int time;
         final int rideLabel;
@@ -444,7 +457,7 @@ final class Planner {
     }
 
     /** Goes through the stops within walking distance of another stop, nearest first. */
-    private final class Walks {
+    final class Walks {
         int stop;
         int metres;
         private int[] longWalks;
@@ -631,7 +644,7 @@ final class Planner {
     }
 
     /** Finds the first trip that can be boarded at a stop from the given time on. */
-    private boolean findTrip(int line, int position, int earliest) {
+    boolean findTrip(int line, int position, int earliest) {
         foundTime = INFINITY;
         for (int dayOffset = -1; dayOffset <= 1; dayOffset++) {
             DayTrips runs = dayTrips[dayOffset + 1][line];
@@ -780,15 +793,19 @@ final class Planner {
 
     private void addWalkLabel(int stop, int time, int ride, int metres) {
         bestWalk[stop] = time;
-        nextWalkLabel[stop] = walkStop.size;
+        nextWalkLabel[stop] = recordWalk(stop, time, ride, metres);
+        mark(stop);
+    }
+
+    int recordWalk(int stop, int time, int ride, int metres) {
         walkStop.add(stop);
         walkTime.add(time);
         walkRide.add(ride);
         walkMetres.add(metres);
-        mark(stop);
+        return walkStop.size - 1;
     }
 
-    private void mark(int stop) {
+    void mark(int stop) {
         if (!isMarked[stop]) {
             isMarked[stop] = true;
             newlyMarked.add(stop);
@@ -853,7 +870,7 @@ final class Planner {
         return hits;
     }
 
-    private void resetLabels() {
+    void resetLabels() {
         for (IntList list : labelLists) {
             list.size = 0;
         }
@@ -862,7 +879,7 @@ final class Planner {
         Arrays.fill(isMarked, false);
     }
 
-    private void useNewWalks() {
+    void useNewWalks() {
         markedStops.size = 0;
         for (int i = 0; i < newlyMarked.size; i++) {
             isMarked[newlyMarked.items[i]] = false;
@@ -872,7 +889,7 @@ final class Planner {
     }
 
     /** Queues every line at a stop, to be followed from the first of its stops that was reached. */
-    private void queueLinesAt(int stop) {
+    void queueLinesAt(int stop) {
         for (int entry = timetable.stopLinesStart[stop]; entry < timetable.stopLinesStart[stop + 1]; entry++) {
             int line = timetable.stopLine[entry];
             int position = timetable.stopLinePosition[entry];
@@ -898,6 +915,10 @@ final class Planner {
             earliestArrival = time + egressSeconds[stop];
             earliestRide = rideStop.size;
         }
+        recordRide(stop, time, trip, line, board, alight, day, delay, walk);
+    }
+
+    int recordRide(int stop, int time, int trip, int line, int board, int alight, int day, int delay, int walk) {
         rideStop.add(stop);
         rideTime.add(time);
         rideTrip.add(trip);
@@ -907,6 +928,7 @@ final class Planner {
         rideDay.add(day);
         rideDelay.add(delay);
         rideWalk.add(walk);
+        return rideStop.size - 1;
     }
 
     /** Rides one line from its first reached stop, changing to an earlier trip where one can be caught. */
@@ -960,17 +982,17 @@ final class Planner {
         }
     }
 
-    private boolean canBoard(int patternIndex) {
+    boolean canBoard(int patternIndex) {
         int flag = backward ? Timetable.DROPOFF : Timetable.PICKUP;
         return (timetable.patternFlags[patternIndex] & flag) != 0;
     }
 
-    private boolean canAlight(int patternIndex) {
+    boolean canAlight(int patternIndex) {
         int flag = backward ? Timetable.PICKUP : Timetable.DROPOFF;
         return (timetable.patternFlags[patternIndex] & flag) != 0;
     }
 
-    private int foundShift() {
+    int foundShift() {
         int shift = dayShift(foundDay - baseDay) + foundDelay;
         return backward ? -shift : shift;
     }
@@ -991,6 +1013,49 @@ final class Planner {
                 }
             }
         }
+    }
+
+    int changeSeconds() {
+        return options.changeSeconds;
+    }
+
+    int walkSecondsBetween(int metres) {
+        return walkSeconds[metres];
+    }
+
+    /** A lower bound on the time from a stop to the goal. */
+    int secondsToGoal(int stop) {
+        return remaining[stop];
+    }
+
+    /** The walk from a stop to the goal, or -1 if it is too far. */
+    int secondsToWalkOut(int stop) {
+        return egressSeconds[stop];
+    }
+
+    /** Pairs of stop and metres. */
+    IntList stopsAround(int x, int y) {
+        timetable.stopsWithin(x, y, options.maxWalk, nearby);
+        return nearby;
+    }
+
+    int takeLinePosition(int line) {
+        int position = linePosition[line];
+        linePosition[line] = -1;
+        return position;
+    }
+
+    void useLiveTrips(int line) {
+        liveOnLine = live == null ? null : live.forLine(line);
+    }
+
+    /** Counts a free change from rides taken before this search. */
+    void setFreeUntil(long time) {
+        startFreeUntil = toPlannerTime(time);
+    }
+
+    int toPlannerTime(long time) {
+        return time == 0 ? FareSearch.NEVER : (int) (time - baseMidnight);
     }
 
     private void setWeights(int aim) {
@@ -1034,11 +1099,7 @@ final class Planner {
         if (!addToBag(walkBag, walkNext, walkTime, walkLabelCost, stop, time, cost)) {
             return;
         }
-        int id = walkStop.size;
-        walkStop.add(stop);
-        walkTime.add(time);
-        walkRide.add(ride);
-        walkMetres.add(metres);
+        int id = recordWalk(stop, time, ride, metres);
         walkLabelCost.add(cost);
         walkNext.add(walkBag[stop]);
         walkBag[stop] = id;
@@ -1047,16 +1108,7 @@ final class Planner {
 
     private int addRide(
             int stop, int time, int cost, int trip, int line, int board, int alight, int day, int delay, int walk) {
-        int id = rideStop.size;
-        rideStop.add(stop);
-        rideTime.add(time);
-        rideTrip.add(trip);
-        rideLine.add(line);
-        rideBoard.add(board);
-        rideAlight.add(alight);
-        rideDay.add(day);
-        rideDelay.add(delay);
-        rideWalk.add(walk);
+        int id = recordRide(stop, time, trip, line, board, alight, day, delay, walk);
         rideCost.add(cost);
         rideNext.add(rideBag[stop]);
         rideNextWait.add(-1);
@@ -1453,7 +1505,7 @@ final class Planner {
         }
     }
 
-    private boolean isAllowed(int type) {
+    boolean isAllowed(int type) {
         if (type == 715) {
             // On-demand services; the times in the feed aren't real departures.
             return false;
@@ -1804,6 +1856,12 @@ final class Planner {
                 return hits.isEmpty() ? null : buildTrip(hits.get(hits.size() - 1));
             }
             Arrival best = hits.get(hits.size() - 1);
+            if (options.aim == CHEAP) {
+                Trip fast = buildTrip(best);
+                Arrival cheap = new FareSearch(this, timetable, options.fareProfile)
+                        .search(0, 0, earliest, best.time + CHEAP_SECONDS, INFINITY, false);
+                return cheap == null ? fast : buildTrip(cheap);
+            }
             setWeights(options.aim);
             if (options.aim == CHANGES) {
                 return fewestRides(earliest, best);
@@ -1924,13 +1982,19 @@ final class Planner {
             walkOnly.legs.add(
                     walkLeg(metres, arriveBy ? when - seconds : when, arriveBy ? when : when + seconds, -1, -1));
             walkOnly.aim = options.aim;
-            if (trips.isEmpty() || weight(walkOnly, arriveBy) < weight(trips.get(0), arriveBy)) {
+            boolean savesTheFare =
+                    options.aim == CHEAP && metres <= options.maxWalk && !trips.isEmpty() && isPaid(trips.get(0));
+            if (trips.isEmpty() || savesTheFare || weight(walkOnly, arriveBy) < weight(trips.get(0), arriveBy)) {
                 trips.add(0, walkOnly);
             } else if (wanted > 1) {
                 trips.add(walkOnly);
             }
         }
         return trips;
+    }
+
+    private boolean isPaid(Trip trip) {
+        return Fares.priceOf(timetable, trip, 0).total(options.fareProfile) > 0;
     }
 
     private double weight(Trip trip, boolean arriveBy) {
@@ -1984,8 +2048,12 @@ final class Planner {
                     best.time,
                     best.rides);
         }
+        if (options.aim == CHEAP) {
+            int leaveTime = latestDepartureTime(x1, y1, x2, y2, best.time, startTime);
+            Trip fast = earliestBoarding(x1, y1, x2, y2, leaveTime, best.time);
+            return cheapest(fast, x1, y1, startTime, best.time, false);
+        }
         int maxTotal = best.time + costOf(best.rideLabel) + 2;
-        int arrivalTime = best.time;
         Trip fast = buildTrip(best);
         if (options.aim == SAFE) {
             Trip fewer = null;
@@ -2024,6 +2092,56 @@ final class Planner {
         return refined == null ? trip : buildTrip(refined);
     }
 
+    /**
+     * Finds the cheapest route that takes at most 90 minutes more than the fastest, or returns {@code
+     * fast} if nothing costs less. For its price it arrives as early as possible, or leaves as late as
+     * possible if {@code arriveBy} is set. The planner's goal has to be set already.
+     */
+    private Trip cheapest(Trip fast, int x1, int y1, int startTime, int lastArrival, boolean arriveBy) {
+        if (fast == null || isCancelled()) {
+            return fast;
+        }
+        FareSearch search = new FareSearch(this, timetable, options.fareProfile);
+        int fastPrice = Fares.priceOf(
+                        timetable, fast, startFreeUntil == FareSearch.NEVER ? 0 : baseMidnight + startFreeUntil)
+                .total(options.fareProfile);
+        Arrival found;
+        int extra = CHEAP_SECONDS;
+        while (true) {
+            int start = arriveBy ? startTime - extra : startTime;
+            int limit = arriveBy ? lastArrival + 1 : lastArrival + extra;
+            found = search.search(x1, y1, start, limit, fastPrice - 1, false);
+            if (!search.isTooLarge() || extra <= CHEAP_SECONDS / 8) {
+                break;
+            }
+            extra /= 2;
+        }
+        if (found == null) {
+            return fast;
+        }
+        Trip best = buildTrip(found);
+        int price = search.price();
+        int end = arriveBy ? lastArrival + 1 : found.time + 1;
+        // Leave about as late as that price allows.
+        int late = arriveBy ? (int) (fast.departure() - baseMidnight) : found.time;
+        while (!isCancelled()) {
+            int leave = (int) (best.departure() - baseMidnight);
+            if (late - leave <= CHEAP_LEAVE_SECONDS) {
+                break;
+            }
+            int middle = leave + (late - leave) / 2;
+            Arrival later = search.search(x1, y1, middle, end, price, true);
+            if (later == null) {
+                late = middle;
+            } else {
+                best = buildTrip(later);
+            }
+        }
+        // Then board each bus as early as possible.
+        Arrival refined = search.search(x1, y1, (int) (best.departure() - baseMidnight), end, price, false);
+        return refined == null ? best : buildTrip(refined);
+    }
+
     private Trip arriveForAim(int x1, int y1, int x2, int y2, double lat2, double lon2, int arriveBy) {
         backward = true;
         setGoal(x1, y1, x2, y2);
@@ -2044,8 +2162,12 @@ final class Planner {
             }
             return earliestBoarding(x1, y1, x2, y2, -best.time, arriveBy, best.rides);
         }
-        int maxTotal = best.time + costOf(best.rideLabel) + 2;
         int plainLeave = -best.time;
+        if (options.aim == CHEAP) {
+            Trip fast = earliestBoarding(x1, y1, x2, y2, plainLeave, arriveBy);
+            return cheapest(fast, x1, y1, plainLeave, arriveBy, true);
+        }
+        int maxTotal = best.time + costOf(best.rideLabel) + 2;
         remainingWithCost = walkCost == 0 ? remaining : lowerBounds(x1, y1, true, x2, y2, 1 + walkCost);
         Arrival cheapest = searchWithCost(x2, y2, -arriveBy, maxTotal, maxTotal, INFINITY);
         int leaveTime = cheapest == null ? plainLeave : -cheapest.time;

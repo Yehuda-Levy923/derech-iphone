@@ -147,8 +147,9 @@ final class DelayImpact {
                     ? new double[] {timetable.stopLat[current.fromStop] / 1e6, timetable.stopLon[current.fromStop] / 1e6
                     }
                     : here;
-            List<Trip> ways = Planner.withUsualDelays(timetable, options, liveTrips, now)
-                    .plan(start[0], start[1], ends[2], ends[3], now + 30, false, 1, null);
+            Planner planner = Planner.withUsualDelays(timetable, options, liveTrips, now);
+            planner.setFreeUntil(Fares.freeUntilAfter(timetable, trip, leg));
+            List<Trip> ways = planner.plan(start[0], start[1], ends[2], ends[3], now + 30, false, 1, null);
             other = ways.isEmpty() ? null : ways.get(0);
         }
         if (other != null && !Rerouter.continuesAs(trip, other) && !Rerouter.continuesAs(other, trip)) {

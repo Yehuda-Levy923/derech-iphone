@@ -9,7 +9,7 @@ final class FaresImporter {
     private static final int[] EILAT = {221, 222, 224, 225, 226};
     private static final int[] TRAIN = {211, 212, 213, 214, 215};
 
-    static Fares read(GtfsImporter.GtfsSource zip) throws IOException {
+    static PriceList read(GtfsImporter.GtfsSource zip) throws IOException {
         int[] price = new int[1000];
         CsvReader csv = new CsvReader(zip.open("fare_attributes.txt"));
         int id = csv.column("fare_id");
@@ -21,10 +21,10 @@ final class FaresImporter {
             }
         }
         csv.close();
-        Fares fares = new Fares();
-        use(price, BUS, fares.bus);
-        use(price, EILAT, fares.eilat);
-        use(price, TRAIN, fares.train);
+        PriceList list = new PriceList();
+        use(price, BUS, list.bus);
+        use(price, EILAT, list.eilat);
+        use(price, TRAIN, list.train);
 
         csv = new CsvReader(zip.open("fare_rules.txt"));
         id = csv.column("fare_id");
@@ -40,13 +40,13 @@ final class FaresImporter {
             int origin = csv.integer(from, -1);
             int destination = csv.integer(to, -1);
             if (line >= 0 && origin < 0 && destination < 0) {
-                fares.lines.put(line, price[fare]);
+                list.lines.put(line, price[fare]);
             } else if (fare / 10 == 21 && origin >= 0 && destination >= 0) {
-                fares.stations.put(Fares.pair(origin, destination), price[fare]);
+                list.stations.put(PriceList.pair(origin, destination), price[fare]);
             }
         }
         csv.close();
-        return fares;
+        return list;
     }
 
     private static void use(int[] price, int[] numbers, int[] target) throws IOException {

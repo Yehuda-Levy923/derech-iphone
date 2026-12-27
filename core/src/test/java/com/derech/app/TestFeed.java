@@ -93,13 +93,17 @@ final class TestFeed implements GtfsImporter.GtfsSource {
         File file = File.createTempFile("timetable", ".bin");
         try {
             GtfsImporter.build(this, file, SUNDAY - 1, 14, 0, null);
-            return Timetable.read(ByteBuffer.wrap(Files.readAllBytes(file.toPath())));
+            Timetable timetable = Timetable.read(ByteBuffer.wrap(Files.readAllBytes(file.toPath())));
+            if (files.containsKey("fare_attributes.txt")) {
+                timetable.fares = priceList().of(timetable);
+            }
+            return timetable;
         } finally {
             file.delete();
         }
     }
 
-    Fares fares() throws IOException {
+    PriceList priceList() throws IOException {
         return FaresImporter.read(this);
     }
 

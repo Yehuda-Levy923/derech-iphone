@@ -75,7 +75,7 @@ final class RoadViews {
                         !ways.isEmpty()
                                 ? null
                                 : query.length() == 0
-                                        ? "No bus should be right here now. Type the number of yours."
+                                        ? "No bus is due here now. Type your bus's number."
                                         : "No " + query + " is on the road now.");
     }
 

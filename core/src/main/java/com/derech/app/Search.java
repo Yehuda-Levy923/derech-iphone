@@ -8,6 +8,10 @@ import java.util.List;
 final class Search {
     private static final int RESULTS = 6;
     private static final int RESULTS_FOR_AIM = 4;
+    private static final int RESULTS_FOR_CHEAP = 3;
+    // The cheapest route takes the longest to find, up to a few seconds, so it isn't looked for again
+    // with every refresh.
+    private static final int CHEAP_KEPT_SECONDS = 300;
 
     private final Timetable timetable;
     private final double[] from;
@@ -19,17 +23,28 @@ final class Search {
 
     private List<Trip> trips = new ArrayList<>();
     private List<Trip> fastest;
-    private final Trip[] bestByAim = new Trip[5];
+    private final Trip[] bestByAim = new Trip[Planner.AIMS];
+    // When each was last searched for, or 0.
+    private final long[] foundAt = new long[Planner.AIMS];
     private List<Tremp.Offer> trempOffers;
 
-    Search(Timetable timetable, Args args) {
+    /**
+     * @param before the search that this one repeats, whose answers hold until there are new ones, or null
+     */
+    Search(Timetable timetable, Args args, Search before) {
         this.timetable = timetable;
         from = args.point("from");
         to = args.point("to");
         name = args.text("name");
         when = args.time("when");
         arriveBy = args.is("arriveBy");
-        aim = args.number("aim", Settings.aim);
+        aim = Settings.usable(args.number("aim", Settings.aim));
+        if (before != null) {
+            System.arraycopy(before.bestByAim, 0, bestByAim, 0, bestByAim.length);
+            System.arraycopy(before.foundAt, 0, foundAt, 0, foundAt.length);
+            fastest = before.fastest;
+            trips = before.aim == aim ? before.trips : trips;
+        }
     }
 
     private boolean isNear() {
@@ -41,25 +56,63 @@ final class Search {
     }
 
     private List<Trip> plan(int forAim, int wanted) {
+        return plan(forAim, wanted, when);
+    }
+
+    private List<Trip> plan(int forAim, int wanted, long when) {
         return Planner.withUsualDelays(
                         timetable, Settings.options().withAim(forAim), isNear() ? Live.trips(timetable) : null, when)
                 .plan(from[0], from[1], to[0], to[1], when, arriveBy, wanted, null);
     }
 
-    void run() {
-        trips = plan(aim, aim == Planner.FAST ? RESULTS : RESULTS_FOR_AIM);
-        fastest = aim == Planner.FAST ? trips : null;
+    /** @param changed whether something other than the time is different now */
+    void run(boolean changed) {
+        if (aim == Planner.CHEAP) {
+            if (!changed && isCheapestRecent()) {
+                return;
+            }
+            trips = plan(aim, 1);
+            foundAt[aim] = 0;
+        } else {
+            trips = plan(aim, aim == Planner.FAST ? RESULTS : RESULTS_FOR_AIM);
+        }
+        if (aim == Planner.FAST) {
+            fastest = trips;
+        }
         if (bestByAim[aim] != null && !trips.isEmpty()) {
             compare(aim);
         }
     }
 
+    /** Adds the next cheapest departure, as each takes a while. Answers whether to ask for another. */
+    boolean addCheapest() {
+        if (aim != Planner.CHEAP || trips.isEmpty() || trips.size() >= RESULTS_FOR_CHEAP) {
+            return false;
+        }
+        Trip last = trips.get(trips.size() - 1);
+        List<Trip> found = last.rideCount() == 0
+                ? new ArrayList<>()
+                : plan(aim, 1, arriveBy ? last.arrival() - 30 : last.departure() + 30);
+        for (Trip trip : trips) {
+            found.removeIf(other -> isSame(other, trip) || other.rideCount() == 0);
+        }
+        if (found.isEmpty()) {
+            return false;
+        }
+        trips.addAll(found);
+        return trips.size() < RESULTS_FOR_CHEAP;
+    }
+
     /** Finds and assesses the best trip for one aim. */
     void compare(int forAim) {
+        if (forAim == Planner.CHEAP && (Settings.discount == Fares.HIDDEN || isCheapestRecent())) {
+            return;
+        }
         List<Trip> found = forAim == aim ? trips : plan(forAim, forAim == Planner.FAST ? RESULTS : 1);
         if (forAim == Planner.FAST) {
             fastest = found;
         }
+        foundAt[forAim] = Live.now();
         if (found.isEmpty()) {
             bestByAim[forAim] = null;
             return;
@@ -74,17 +127,21 @@ final class Search {
         bestByAim[forAim] = best;
     }
 
-    /** Shows another aim's results without searching again. */
-    Search withAim(Args args) {
-        Search other = new Search(timetable, args);
-        System.arraycopy(bestByAim, 0, other.bestByAim, 0, bestByAim.length);
-        other.fastest = fastest;
-        other.trips = other.aim == Planner.FAST && fastest != null
+    private boolean isCheapestRecent() {
+        Trip cheapest = bestByAim[Planner.CHEAP];
+        long now = Live.now();
+        return cheapest != null
+                && now - foundAt[Planner.CHEAP] < CHEAP_KEPT_SECONDS
+                && (cheapest.departure() > now || !isNear());
+    }
+
+    /** Shows what is already known for another aim. */
+    void useKnown() {
+        trips = aim == Planner.FAST && fastest != null
                 ? fastest
-                : bestByAim[other.aim] == null
-                        ? new ArrayList<Trip>()
-                        : new ArrayList<Trip>(Collections.singletonList(bestByAim[other.aim]));
-        return other;
+                : bestByAim[aim] == null
+                        ? new ArrayList<>()
+                        : new ArrayList<>(Collections.singletonList(bestByAim[aim]));
     }
 
     List<Integer> stopCodes() {
@@ -124,76 +181,63 @@ final class Search {
             results.add(TripViews.result(
                     timetable, TripViews.open(trip, ends(), name), arriveBy ? when : 0, now));
         }
-        Json json = Json.object().put("results", results).put("aim", aim).put("aimName", RouteAims.NAME[aim]);
+        Json json = Json.object().put("results", results).put("aim", aim).put("choices", choices());
         if (trips.isEmpty()) {
-            return json.put("message", finished ? noResults() : null);
+            return json.put("message", finished ? noResults() : null)
+                    .put("outdated", IsraelTime.dayOf(when) > timetable.lastDay());
         }
-        if (timetable.lastDay() < IsraelTime.dayOf(now)) {
-            json.put("notice", "This timetable has run out. Open Derech with a connection to get the new one.");
+        int daysLeft = timetable.lastDay() - IsraelTime.dayOf(now);
+        if (daysLeft < 0) {
+            json.put("notice", "The timetable has run out.").put("outdated", true);
+        } else if (daysLeft < 3) {
+            json.put("notice", "The timetable runs out on " + Names.formatDate(timetable.lastDay(), -9) + ".");
         }
-        putChoices(json);
-        return json.put("tremps", tremps(now));
+        return json.put("comparison", comparison()).put("tremps", tremps(now));
     }
 
     private String noResults() {
         if (IsraelTime.dayOf(when) > timetable.lastDay()) {
             return "The timetable on your phone ends on " + Names.formatDate(timetable.lastDay(), -9) + ".";
         }
-        return "No way found with buses or trains by the end of the next day. A longer walk in Settings may open one"
-                + " up.";
+        return "No way found by the end of the next day. Try a longer walk in Settings.";
     }
 
-    /** The other kinds of route, with what each costs. */
-    private void putChoices(Json json) {
+    /** The kinds of route to choose from, each with when it gets there. */
+    private Json choices() {
+        Json choices = Json.array();
+        for (int choice : RouteAims.ORDER) {
+            if (choice != Settings.usable(choice)) {
+                continue;
+            }
+            Trip trip = bestByAim[choice];
+            String result = foundAt[choice] > 0 ? "none" : "…";
+            if (trip != null) {
+                String price = choice == Planner.CHEAP ? Fares.label(timetable, trip, Settings.discount) : "";
+                result = (price.isEmpty() ? "" : price + ", ")
+                        + (arriveBy
+                                ? "leave " + IsraelTime.formatTime(trip.departure())
+                                : IsraelTime.formatTime(trip.arrival()));
+            }
+            choices.add(Json.object()
+                    .put("aim", choice)
+                    .put("result", result));
+        }
+        return choices;
+    }
+
+    /** How the best trip compares with the fastest, or null. */
+    private String comparison() {
         Trip top = trips.get(0);
         Trip fast = bestByAim[Planner.FAST];
-        json.put("compared", fast != null);
-        if (fast == null) {
-            return;
+        if (aim == Planner.FAST || fast == null) {
+            return null;
         }
-        if (aim != Planner.FAST && !RouteAims.sameRoute(fast, top)) {
-            json.put("cost", "Against the fastest: " + RouteAims.describeCost(
-                                    top, fast, arriveBy, Live.fares.difference(timetable, top, fast, Settings.discount)));
+        if (isSame(fast, top)) {
+            return aim == Planner.CHEAP ? "Also the fastest. Nothing cheaper found" : "Also the fastest";
         }
-        List<Integer> also = new ArrayList<>();
-        List<List<Integer>> groups = new ArrayList<>();
-        for (int other = 0; other < bestByAim.length; other++) {
-            if (other == aim || bestByAim[other] == null) {
-                continue;
-            }
-            if (isSame(bestByAim[other], top)) {
-                also.add(other);
-                continue;
-            }
-            List<Integer> group = null;
-            for (List<Integer> candidate : groups) {
-                if (isSame(bestByAim[candidate.get(0)], bestByAim[other])) {
-                    group = candidate;
-                }
-            }
-            if (group == null) {
-                groups.add(group = new ArrayList<>());
-            }
-            group.add(other);
-        }
-        if (!also.isEmpty()) {
-            json.put("also", RouteAims.alsoBest(also));
-        }
-        Json choices = Json.array();
-        for (List<Integer> group : groups) {
-            Trip trip = bestByAim[group.get(0)];
-            Trip against = group.get(0) == Planner.FAST ? top : fast;
-            choices.add(Json.object()
-                    .put("aim", group.get(0))
-                    .put("name", RouteAims.joinNames(group))
-                    .put("fare", TripViews.fare(timetable, trip))
-                    .put("cost", TripViews.capitalize(RouteAims.describeCost(
-                                    trip,
-                                    against,
-                                    arriveBy,
-                                    Live.fares.difference(timetable, trip, against, Settings.discount)))));
-        }
-        json.put("choices", choices);
+        return "Against the fastest: "
+                + RouteAims.describeCost(
+                        top, fast, arriveBy, Fares.describeDifference(timetable, top, fast, Settings.discount));
     }
 
     private static boolean isSame(Trip a, Trip b) {

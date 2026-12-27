@@ -229,7 +229,7 @@ function showRide() {
         impact.better && h('button.button.main', { style: 'width:100%;margin:10px 0 0', onclick: () => tell('takeBetterWay') }, 'Take this way')),
       h('div.block.row', { style: 'margin:0;padding:10px 16px' }, h('div.bold.grow', { style: 'font-size:22px' }, view.arrive),
         h('span.muted.medium', null, view.arriveIn)),
-      location.isDenied() && h('div.pad.warn.medium', { style: 'font-size:15px' }, 'Location is off, so this goes by the timetable and the live buses only.'),
+      location.isDenied() && h('div.pad.warn.medium', { style: 'font-size:15px' }, 'Location is off, so this goes by the timetable and live buses.'),
       tremp && h('button.block', { style: 'margin-top:12px', onclick: () => openTremp(tremp) }, h('div.medium.accent', null, tremp.title), h('div.small', null, tremp.text)),
       view.target && h('a.button.main', { style: 'text-decoration:none', href: walkingDirections(...view.target), target: '_blank', rel: 'noopener' }, 'Walking directions'),
       h('div.pair', { style: 'flex-wrap:wrap;margin-top:8px' }, actions().map(([name, act]) =>

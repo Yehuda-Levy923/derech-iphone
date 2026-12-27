@@ -1,18 +1,13 @@
-// Settings, and where everything comes from.
+// Settings, on a few pages: what people change now and then comes first, and what they set once is a tap further.
 import { h, replace, button, section, segments, page, open, choose, toast } from './ui.js';
 import { ask, useSettings, update, forgetDelays, state } from './core.js';
 import * as store from './store.js';
 import { choosePlace } from './places.js';
 import { forgetLastWay } from './route.js';
-import { version } from './app.js';
+import { version, findNewVersion } from './app.js';
+import { offered, aimOf, usualAim } from './aims.js';
+import { RELAY } from './config.js';
 
-const AIMS = [
-  ['Fastest', 'The soonest arrival'],
-  ['Least walking', 'Up to 6 min longer for each minute less on foot'],
-  ['Fewest changes', 'Up to 45 min longer for each change less'],
-  ['Safest', 'The lowest chance of missing a bus, and the least harm if you do'],
-  ['Easiest', 'A bit of each: less walking, fewer changes, less risk'],
-];
 const PACES = ['Slow', 'Normal', 'Fast'];
 const SPEEDS = [0.95, 1.25, 1.6];
 const DISCOUNTS = [
@@ -22,137 +17,159 @@ const DISCOUNTS = [
   ['Bus pass', 'A monthly pass without trains, so only trains cost extra'],
   ["Don't show prices", 'For free travel, or a pass that covers everything'],
 ];
+const WALKS = [300, 500, 1000, 1500, 2000];
 
-export function openSettings() {
-  const view = page('Settings');
-  let about = null;
-  let updating = '';
-
-  async function change(key, value) {
-    store.set(key, value);
-    await useSettings();
-    draw();
-  }
-
-  const row = (title, text, onclick) => h('button.item', { onclick, style: 'min-height:60px' }, h('div', null, title), text && h('div.small.muted', null, text));
-  const flip = (title, text, key, onflip) => {
-    const on = store.get(key);
-    return h('button.item.row', { role: 'switch', 'aria-checked': String(on), onclick: () => (onflip || (value => change(key, value)))(!on) },
-      h('div.grow', null, h('div', null, title), h('div.small.muted', null, text)), h('span.switch', { class: on ? 'on' : '' }));
-  };
-  const pick = (title, key, values, names, text) => row(title, text(store.get(key)), () =>
-    choose(title, names, values.indexOf(store.get(key)), i => change(key, values[i])));
-
-  const walk = straight => {
-    const metres = straight * 1.3;
-    const distance = metres < 1000 ? `${Math.round(metres / 10) * 10} m` : `${(metres / 1000).toFixed(1)} km`;
-    return `${distance}, about ${Math.round(metres / SPEEDS[store.get('pace')] / 60)} min`;
-  };
-
-  function chooseHome(then) {
-    choosePlace('Where is home?', place => {
-      const last = store.get('lastPlace');
-      if (place.here && !last) return toast("The app doesn't know where you are yet");
-      store.set('home', place.here ? { name: 'home', detail: '', lat: last.lat, lon: last.lon } : place);
-      forgetLastWay();
-      then?.();
-      draw();
-    });
-  }
-
-  function flipLastHome(on) {
-    forgetLastWay();
-    if (on && !store.get('home')) return chooseHome(() => store.set('lastHome', true));
-    change('lastHome', on);
-  }
-
-  async function updateNow() {
-    updating = 'Looking for a newer one…';
-    state.onprogress = percent => { updating = `Downloading, ${percent}%`; draw(); };
-    draw();
-    try {
-      toast(await update() ? 'The timetable is up to date' : 'You already have the newest timetable');
-    } catch (error) {
-      toast(`Couldn't update: ${error.message}`);
-    }
-    state.onprogress = null;
-    updating = '';
-    about = await ask('about');
-    draw();
-  }
-
-  function draw() {
-    if (!view.element.isConnected) return;
+/** Opens a page that is drawn again after every change. */
+function openPage(title, content) {
+  const view = page(title);
+  const draw = () => {
     const scroll = view.list.scrollTop;
-    const home = store.get('home');
-    const info = state.timetable;
-    const minutes = seconds => seconds ? `${seconds / 60} min` : 'None';
-    replace(view.list,
-      section('Routes'),
-      pick('Usual kind of route', 'aim', [0, 1, 2, 3, 4], AIMS, aim => AIMS[aim].join('. ')),
-      pick('Prices', 'discount', [0, 1, 2, 3, 4], DISCOUNTS, discount => DISCOUNTS[discount].join('. ')),
-      pick('Longest walk', 'walk', [300, 500, 1000, 1500, 2000], [300, 500, 1000, 1500, 2000].map(metres => `Up to ${walk(metres)}`),
-        metres => `To, from and between stops: ${walk(metres)}`),
-      pick('Walking pace', 'pace', [0, 1, 2], PACES, pace => PACES[pace]),
-      pick('Spare time at each change', 'change', [0, 60, 120, 180, 300, 600], [0, 60, 120, 180, 300, 600].map(minutes),
-        seconds => seconds ? `At least ${minutes(seconds)}` : 'None: any change that works on paper'),
-      flip('Use trains', 'Israel Railways as well as buses and light rail', 'trains'),
-      flip('Real footpaths between stops', "Times each change by the streets, from OpenStreetMap. Only the two stops are sent, never where you are or where you're going", 'footpaths'),
-      flip('Trempim', "Says when a ride from a stop on the way would beat the bus, and until when it's worth trying. Never counted in the arrival time", 'tremp'),
-      section('Alerts during a ride'),
-      flip('Sound', "Beeps when it's time to leave, get on or get off. Keep Derech open: an iPhone stops web apps when the screen is off", 'sound'),
-      pick('Time to spare at the first stop', 'early', [0, 120, 300, 600], [0, 120, 300, 600].map(minutes),
-        seconds => seconds ? `Told to leave ${minutes(seconds)} before you have to` : 'None: told to leave at the last moment'),
-      section('First screen'),
-      flip('Last way home', home ? `To ${home.name}: the last way of the day, also before Shabbat and holidays` : 'Shows the last way of the day, also before Shabbat and holidays', 'lastHome', flipLastHome),
-      home && row('Home', [home.name, home.detail].filter(Boolean).join(', '), () => chooseHome()),
-      home && row('From', store.get('homeFrom')?.name || 'Wherever the app last saw you', () => choosePlace('Where from?', place => {
-        store.set('homeFrom', place.here ? null : place);
-        forgetLastWay();
-        draw();
-      })),
-      flip('Learn usual delays', `Notes how late lines run while Derech is open. ${about?.delays ? `${about.delays.toLocaleString('en')} averages so far.` : 'Nothing learned yet.'}`, 'learn', async on => {
-        if (!on) await forgetDelays();
-        about = await ask('about');
-        change('learn', on);
-      }),
-      row('Clear recent places', null, () => { store.set('recentPlaces', []); store.set('recentBuses', []); toast('Cleared'); }),
-      section('Names'),
-      segments(['English', 'עברית'], store.get('hebrew') ? 1 : 0, choice => change('hebrew', !!choice)),
-      section('Timetable'),
-      h('div.small.muted', { style: 'padding:0 16px 10px' }, updating || (about && `Covers ${about.firstDay} to ${about.lastDay}, ${about.trips.toLocaleString('en')} different trips.`
-        + (info?.published ? ` Published ${new Date(info.published).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}.` : '')
-        + ' A new one comes by itself when you open Derech.')),
-      button('Update now', updateNow),
-      section(`Derech for iPhone, version ${version}`),
-      h('div.small.muted', { style: 'padding:0 16px 10px' }, 'It updates itself: a new version is ready the next time you open it.'),
-      section('Where it all comes from'),
-      h('div.small.muted', { style: 'padding:0 16px 8px;white-space:pre-line' }, SOURCES),
-      h('a.button', { href: 'https://www.openstreetmap.org/fixthemap', target: '_blank', rel: 'noopener', style: 'text-decoration:none' }, 'A path missing or wrong? Tell OpenStreetMap'));
+    replace(view.list, content(draw));
     view.list.scrollTop = scroll;
-  }
-
-  open({ element: view.element });
-  draw();
-  ask('about').then(answer => { about = answer; draw(); });
+  };
+  open({ element: view.element, shown: draw });
 }
 
-const SOURCES = `Timetable and prices: Israel's Ministry of Transport, published nightly.
+const row = (title, text, onclick) =>
+  h('button.item', { onclick, style: 'min-height:60px' }, h('div', null, title), text && h('div.small.muted', null, text));
 
-Prices are worked out from the straight line between your stops, with a free change within 90 minutes between short rides. “About” means your ride is close to the next price. Day passes aren't counted.
+const flip = (title, text, on, onflip) =>
+  h('button.item.row', { role: 'switch', 'aria-checked': String(on), style: 'min-height:60px', onclick: () => onflip(!on) },
+    h('div.grow', null, h('div', null, title), text && h('div.small.muted', null, text)), h('span.switch', { class: on ? 'on' : '' }));
 
-Buses' positions: the Ministry's live feed, passed on each minute by the Public Knowledge Workshop's Open Bus project.
+const pick = (title, text, values, value, name, onpick) =>
+  row(title, text, () => choose(title, values.map(name), values.indexOf(value), i => onpick(values[i])));
 
-Arrival times at a stop: the Ministry's own predictions, through curlbus.app. It doesn't always answer, and without it trains show timetable times only.
+const minutes = seconds => seconds ? `${seconds / 60} min` : 'None';
 
-● Live means a bus or train is reporting right now. ○ Timetable only means nothing is, so go by it with care. A bus that should be on the road and isn't reporting gets a warning, with how many of its company's buses are reporting, so you can judge it. Not reporting is not the same as cancelled.
+function walk(straight) {
+  const metres = straight * 1.3;
+  const distance = metres < 1000 ? `${Math.round(metres / 10) * 10} m` : `${(metres / 1000).toFixed(1)} km`;
+  return `${distance}, ${Math.round(metres / SPEEDS[store.get('pace')] / 60)} min`;
+}
 
-Chances of missing a change are the app's own estimate, from live times, usual delays and the length of the ride. Jerusalem's light rail, the Carmelit and Haifa's cable car don't report live at all.
+function change(key, value, draw) {
+  store.set(key, value);
+  useSettings();
+  draw();
+}
 
-Footpaths between stops: FOSSGIS's routing server, on OpenStreetMap data. Other walks are estimated: the straight line plus 30%, at your walking pace.
+export function openSettings() {
+  findLastDay();
+  openPage('Settings', drawSettings);
+}
 
-Addresses: Photon by komoot, on OpenStreetMap data. What you type for an address is sent there, with roughly where you are.
+const drawSettings = draw => [
+  pick('Usual route', usualAim().name, offered().map(aim => aim.id), usualAim().id, id => [aimOf(id).name, aimOf(id).text], id => change('aim', id, draw)),
+  pick('Longest walk', walk(store.get('walk')), WALKS, store.get('walk'), walk, metres => change('walk', metres, draw)),
+  flip('Use trains', null, store.get('trains'), on => change('trains', on, draw)),
+  row('More settings', null, openMore),
+  row('Check for a new version', `You have ${version}`, async () => {
+    if (!await findNewVersion()) toast('You have the newest version');
+  }),
+  row('About Derech', null, openAbout),
+];
 
-Map © OpenStreetMap contributors.
+const openMore = () => openPage('More settings', draw => {
+  const pace = store.get('pace');
+  const discount = store.get('discount');
+  const waits = [0, 60, 120, 180, 300, 600];
+  const set = key => value => change(key, value, draw);
+  return [
+    section('Routes'),
+    pick('Walking pace', PACES[pace], [0, 1, 2], pace, i => PACES[i], set('pace')),
+    pick('Spare time at each change', minutes(store.get('change')), waits, store.get('change'), minutes, set('change')),
+    pick('Prices', DISCOUNTS[discount][0], [0, 1, 2, 3, 4], discount, i => DISCOUNTS[i], set('discount')),
+    flip('Trempim', 'Shows where a ride would beat the bus', store.get('tremp'), set('tremp')),
+    flip('Real walking paths', 'Walks between stops go by the streets', store.get('footpaths'), set('footpaths')),
+    section('Alerts'),
+    flip('Sound', 'Works while Derech is open with the screen on', store.get('sound'), set('sound')),
+    pick('Spare time at the first stop', minutes(store.get('early')), [0, 120, 300, 600], store.get('early'), minutes, set('early')),
+    lastWayHome(draw),
+    // Delays are learned from live times.
+    RELAY && flip('Learn usual delays', 'Checks how late buses run while Derech is open', store.get('learn'), async on => {
+      if (!on) await forgetDelays();
+      change('learn', on, draw);
+    }),
+    section('Stop names'),
+    segments(['English', 'עברית'], store.get('hebrew') ? 1 : 0, choice => change('hebrew', !!choice, draw)),
+    section('On this phone'),
+    row('Timetable', timetableText(), openTimetable),
+    row('Clear recent places', null, () => { store.set('recentPlaces', []); store.set('recentBuses', []); toast('Cleared'); }),
+  ];
+});
 
-Routes are worked out on your phone. No ads, no account, and nothing about you is collected.`;
+function lastWayHome(draw) {
+  const home = store.get('home');
+  const set = (key, value) => {
+    forgetLastWay();
+    change(key, value, draw);
+  };
+  const chooseHome = then => choosePlace('Where is home?', place => {
+    const last = store.get('lastPlace');
+    if (place.here && !last) return toast("The app doesn't know where you are yet");
+    then?.();
+    set('home', place.here ? { name: 'home', detail: '', lat: last.lat, lon: last.lon } : place);
+  });
+  return [
+    flip('Last way home', 'Shows the last way of the day on the first screen', store.get('lastHome'), on => {
+      if (on && !home) chooseHome(() => store.set('lastHome', true));
+      else set('lastHome', on);
+    }),
+    home && row('Home', [home.name, home.detail].filter(Boolean).join(', '), () => chooseHome()),
+    home && row('From', store.get('homeFrom')?.name || 'Where you last were',
+      () => choosePlace('Where from?', place => set('homeFrom', place.here ? null : place))),
+  ];
+}
+
+let lastDay = '';
+const timetableText = () => lastDay && `Times until ${lastDay}`;
+const findLastDay = () => ask('about').then(about => { lastDay = about.lastDay; });
+
+let updating = '';
+
+export const openTimetable = () => findLastDay().then(() => openPage('Timetable', drawTimetable));
+
+function drawTimetable(draw) {
+  async function updateNow() {
+    const say = text => { updating = text; draw(); };
+    state.onprogress = percent => say(`Downloading, ${percent}%`);
+    say('Looking for a newer one…');
+    let result;
+    try {
+      result = await update() ? 'The timetable is up to date' : 'You already have the newest one';
+      await findLastDay();
+    } catch (error) {
+      result = `Couldn't update: ${error.message}`;
+    }
+    state.onprogress = null;
+    say('');
+    toast(result);
+  }
+  const published = state.timetable?.published;
+  return [
+    h('div.pad', null, updating || [timetableText(), published && `. Published ${new Date(published)
+      .toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}`]),
+    !updating && button('Update now (12 MB)', updateNow),
+    h('div.pad.small.muted', null, 'A new one also comes by itself when you open Derech.'),
+  ];
+}
+
+const ABOUT = [
+  ['Live times', RELAY
+    ? `● live: the bus or train is reporting now.
+○ timetable: it isn't, so it may be late or not come.
+Jerusalem's light rail, the Carmelit and Haifa's cable car never report.`
+    : "They aren't on yet in this version. All times are from the timetable, so a bus may be late or not come."],
+  ['Prices', 'For paying ride by ride. “About” means the price could be one step higher or lower.'],
+  ['Estimates', `The chance of missing a bus ${RELAY ? 'comes from live times and usual delays' : 'comes from how late buses usually run'}. Walks go by the streets where those are known. Other walks are the straight line plus 30%.`],
+  ['Privacy', "No ads and no account, and nothing about you is collected. Routes are worked out on your phone. Derech sends the address you type to Photon, with roughly where you are. It asks a walking server about the way between two stops, OpenStreetMap for the map, and GitHub for new versions and timetables."],
+  ['Sources', `Timetable and prices: Israel's Ministry of Transport.${RELAY && ' Live times: the Ministry, through Open Bus and curlbus.app.'}
+Map: © OpenStreetMap contributors. Walking paths: FOSSGIS. Addresses: Photon by komoot.`],
+];
+
+const openAbout = () => openPage('About Derech', () => [
+  ABOUT.map(([title, text]) => [section(title), h('div', { style: 'padding:0 16px 4px;white-space:pre-line' }, text)]),
+  h('a.item', { href: 'https://www.openstreetmap.org/fixthemap', target: '_blank', rel: 'noopener', style: 'margin-top:12px;color:inherit;text-decoration:none' },
+    h('div', null, 'Fix the map'), h('div.small.muted', null, 'Tell OpenStreetMap about a wrong or missing path')),
+]);

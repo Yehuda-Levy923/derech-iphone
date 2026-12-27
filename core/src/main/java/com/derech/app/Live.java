@@ -14,7 +14,6 @@ final class Live {
     private static final int ARRIVALS_KEPT_SECONDS = 120;
     private static final int LEARN_EVERY_SECONDS = 600;
 
-    static Fares fares = new Fares();
     static UsualDelays usualDelays = new UsualDelays();
     static boolean learning = true;
     // Why there are no live times, or null.

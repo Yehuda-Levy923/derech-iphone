@@ -123,7 +123,7 @@ final class TripViews {
     }
 
     static Json fare(Timetable timetable, Trip trip) {
-        return Live.fares.of(timetable, trip, Settings.discount);
+        return Fares.view(timetable, trip, Settings.discount);
     }
 
     static String capitalize(String text) {
@@ -267,7 +267,7 @@ final class TripViews {
             json.put("leave", Names.formatDate(IsraelTime.dayOf(leave), IsraelTime.dayOf(now)));
         }
         if (in > 300 && in < 7200 && trip.rideCount() > 0 && !trip.fewerRides) {
-            json.put("stay", "You can stay put until then. Leaving sooner doesn't get you there any earlier.");
+            json.put("stay", "Leaving sooner won't get you there earlier.");
         }
         putState(json, timetable, trip, times, now);
         json.put("canStart", trip.rideCount() > 0 && arrive > now && in <= 7200);
@@ -427,7 +427,7 @@ final class TripViews {
             return;
         }
         boolean soon = time.from - now < 1800 && time.to > now;
-        json.put("status", "○ Scheduled only" + (soon ? ", nothing live for it" : ""))
+        json.put("status", "○ Scheduled only")
                 .put("statusLevel", soon ? "warn" : "muted");
     }
 

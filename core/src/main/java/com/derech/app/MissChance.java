@@ -153,7 +153,7 @@ final class MissChance {
                                 + " in 100 of "
                                 + operator
                                 + "'s buses are reporting."
-                        : "Not reporting, but neither are most of " + operator + "'s buses now, so that says little.";
+                        : "Not reporting, but most of " + operator + "'s buses aren't either.";
         return doubt;
     }
 }

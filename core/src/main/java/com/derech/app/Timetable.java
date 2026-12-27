@@ -95,6 +95,9 @@ final class Timetable {
     int[] backwardStop;
     int[] backwardSeconds;
 
+    // Null until the prices are loaded.
+    Fares fares;
+
     private volatile FootLinks footLinks;
 
     // Derived after loading.

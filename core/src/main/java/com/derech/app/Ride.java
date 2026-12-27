@@ -318,7 +318,7 @@ final class Ride {
         boolean asked = connectionMissed;
         if (!reroute()) {
             if (asked) {
-                alert("No better way found", "Your trip stays as it was. The steps show the next departures.");
+                alert("No better way found", "Your trip stays as it was.");
             }
             assessDelays();
         }
@@ -344,9 +344,10 @@ final class Ride {
         double[] from = here != null
                 ? here
                 : new double[] {timetable.stopLat[ride.fromStop] / 1e6, timetable.stopLon[ride.fromStop] / 1e6};
-        List<Trip> ways = Planner.withUsualDelays(
-                        timetable, Settings.options().withAim(trip.aim), Live.trips(timetable), now)
-                .plan(from[0], from[1], ends[2], ends[3], now + 30, false, 1, null);
+        Planner planner = Planner.withUsualDelays(
+                timetable, Settings.options().withAim(trip.aim), Live.trips(timetable), now);
+        planner.setFreeUntil(Fares.freeUntilAfter(timetable, trip, leg));
+        List<Trip> ways = planner.plan(from[0], from[1], ends[2], ends[3], now + 30, false, 1, null);
         if (asked) {
             reroutedAt = now;
         }
@@ -578,7 +579,7 @@ final class Ride {
                             + Names.stopWithCode(timetable, ride.fromStop)
                             + (times.live
                                     ? " (live, scheduled " + IsraelTime.formatTime(times.from - times.delay) + ")"
-                                    : " (timetable only, nothing live for it)"));
+                                    : " (timetable only)"));
         }
         MissChance.Doubt doubt =
                 MissChance.doubtAbout(timetable, Live.feed(), ride.line, ride.trip, ride.day, times.live, now);

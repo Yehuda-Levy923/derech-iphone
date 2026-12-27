@@ -30,7 +30,7 @@ public final class Engine {
                     useTimetable(bytes);
                     break;
                 case "fares":
-                    Live.fares = Fares.load(bytes);
+                    timetable.fares = PriceList.load(bytes).of(timetable);
                     break;
                 case "delays":
                     Live.usualDelays = UsualDelays.load(bytes);
@@ -189,17 +189,20 @@ public final class Engine {
         TripViews.Open open = TripViews.byId(args.number("trip", 0));
         switch (question) {
             case "search":
-                search = new Search(timetable, args);
-                search.run();
+                search = new Search(timetable, args, args.is("again") ? search : null);
+                search.run(false);
                 return searchState();
             case "searchAgain":
-                search.run();
+                search.run(args.is("walks"));
                 return searchState();
+            case "addCheapest":
+                return Json.object().put("more", search.addCheapest());
             case "compare":
                 search.compare(args.number("aim", 0));
                 return null;
             case "changeAim":
-                search = search.withAim(args);
+                search = new Search(timetable, args, search);
+                search.useKnown();
                 return searchState();
             case "findTremps":
                 search.findTremps();

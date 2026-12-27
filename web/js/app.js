@@ -6,7 +6,7 @@ import * as route from './route.js';
 import * as browse from './browse.js';
 import * as maps from './maps.js';
 
-export const version = '1.0';
+export const version = '1.1';
 
 const TABS = [['Route', route], ['Lines & stops', browse], ['Map', maps]];
 const CHECK_EVERY = 3600;
@@ -49,10 +49,10 @@ function openFirst() {
   const content = h('div.first');
   const screen = { element: h('div', null, h('div.list', null, content)) };
   const draw = (...rest) => replace(content, h('h1', null, 'Derech'),
-    h('p', null, "Type where you're going and get the fastest way there by bus, train and light rail, with live times and prices. No ads and no account."), rest);
+    h('p', null, "The fastest way there by bus, train and light rail, with prices."), rest);
   const install = !isInstalled && h('div.block', { style: 'margin:12px 0' },
     h('div.medium', null, 'To keep it on your phone like an app:'),
-    h('div', null, '1. Tap Share, the square with an arrow. In some versions it is under ⋯'),
+    h('div', null, "1. Tap Share, the square with an arrow. On some iPhones it's under ⋯"),
     h('div', null, '2. Tap Add to Home Screen, then Add'),
     h('div', null, '3. Open Derech from its new icon'),
     h('div', { dir: 'rtl', style: 'margin-top:10px' }, 'כדי לשמור אותה כאפליקציה: ״שיתוף״, ״הוספה למסך הבית״, ״הוספה״, ואז לפתוח מהסמל החדש.'));
@@ -60,7 +60,7 @@ function openFirst() {
   async function load() {
     const bar = h('div', { style: 'width:0' });
     const text = h('p', null, 'Getting the timetable…');
-    draw(install, text, h('div.progress', null, bar), h('p.small.muted', null, 'About 12 MB, and only this first time holds you up. After that routes work without a connection too.'));
+    draw(install, text, h('div.progress', null, bar), h('p.small.muted', null, 'About 12 MB. After that, routes work without a connection.'));
     core.state.onprogress = percent => {
       bar.style.width = `${percent}%`;
       text.textContent = `Getting the timetable, ${percent}%`;
@@ -77,6 +77,16 @@ function openFirst() {
   open(screen);
   if (isInstalled || !/iPhone|iPad|iPod/.test(navigator.userAgent)) load();
   else draw(install, button('Use it here in the browser', load));
+}
+
+/** Gets a newer version if there is one, and starts it. Answers whether there was. */
+export async function findNewVersion() {
+  const registration = await navigator.serviceWorker?.getRegistration();
+  await registration?.update().catch(() => {});
+  if (!hasNewVersion && !registration?.installing && !registration?.waiting) return false;
+  if (!hasNewVersion) await new Promise(done => navigator.serviceWorker.addEventListener('controllerchange', done, { once: true }));
+  location.reload();
+  return true;
 }
 
 /** Looks for a newer timetable and a newer version now and then, but never while someone is in the middle of something. */

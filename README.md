@@ -9,7 +9,7 @@ A free bus app for Israel with no ads: buses, trains and light rail, with live t
 You need an iPhone with iOS 16.4 or newer. There's no App Store and no account.
 
 1. Open the link above in Safari.
-2. Tap Share, the square with an arrow. In some versions it's under ⋯
+2. Tap Share, the square with an arrow. On some iPhones it's under ⋯
 3. Tap Add to Home Screen, then Add.
 4. Open Derech from its new icon. The first time it gets the timetable (12 MB).
 
@@ -34,7 +34,7 @@ It updates itself, and gets each night's new timetable when you open it.
 
 - Finds the fastest route with any number of changes, leaving now, leaving later or arriving by a time.
 - Says what each route costs, with free changes and discounts counted.
-- Can also look for less walking, fewer changes, or a lower chance of missing a bus.
+- One tap switches between the fastest, cheapest and easiest route, the fewest changes, the least walking and the lowest chance of missing a bus.
 - Follows your ride and tells you when to leave, when the bus is coming and when to get off. If you miss a change, it finds a new route.
 - Shows live buses on a map, and the next departures at any stop.
 - Finds the last way home before Shabbat, holidays and the end of the day.

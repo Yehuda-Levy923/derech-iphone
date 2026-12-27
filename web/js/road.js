@@ -39,7 +39,7 @@ export function openAboard(goal) {
 
   function drawRuns() {
     if (!runs) {
-      return h('div.pad', null, location.isDenied() ? 'Without your location, type the number of the bus.' : 'Finding the buses where you are… Or type the number.');
+      return h('div.pad', null, location.isDenied() ? 'Type the number of the bus.' : 'Finding the buses where you are… Or type the number.');
     }
     if (runs.message) return h('div.pad', null, runs.message);
     return [section(runs.title), h('div.divided', null, runs.groups.map((group, i) => {
@@ -130,7 +130,7 @@ export function openLift({ from, to, ends, when, arriveBy }) {
 
   function draw() {
     replace(view.list,
-      !driver && h('div.pad', null, "Say where your driver is going, and you'll see the best place to get out."),
+      !driver && h('div.pad', null, "Say where the driver is going, to see the best place to get out."),
       h('div.pad.small.muted', null, 'From ', h('bdi', null, placeName(from)), ' to ', h('bdi', null, to.name)),
       h('button.block', { onclick: askDriver }, h('div.small.muted', null, 'The driver is going to'),
         h('div.one.medium', { style: 'font-size:17px', class: driver ? '' : 'muted' }, driver ? h('bdi', null, driver.name) : 'Choose a place')),
@@ -155,7 +155,7 @@ export function openLift({ from, to, ends, when, arriveBy }) {
       answer?.dropOffs && [
         h('div.pad.small.muted', { style: 'padding-bottom:0' }, answer.alone),
         h('div.divided', null, answer.dropOffs.map(dropOff)),
-        h('div.pad.small.muted', null, 'Driving times are estimates without traffic, so 5 to 15 min to spare before the bus is counted in.'),
+        h('div.pad.small.muted', null, "Driving times don't include traffic, so 5 to 15 min are added before the bus."),
       ]);
   }
 
