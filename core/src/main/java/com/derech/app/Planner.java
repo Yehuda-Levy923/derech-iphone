@@ -1578,15 +1578,30 @@ final class Planner {
     }
 
     private boolean isLiveLeg(Trip.Leg leg) {
+        return liveTripOf(leg, live) != null;
+    }
+
+    private static LiveTrip liveTripOf(Trip.Leg leg, LiveTrips live) {
         LiveTrip[] liveOnLine = live == null ? null : live.forLine(leg.line);
         if (liveOnLine != null) {
             for (LiveTrip liveTrip : liveOnLine) {
                 if (liveTrip.trip == leg.trip && liveTrip.day == leg.day) {
-                    return true;
+                    return liveTrip;
                 }
             }
         }
-        return false;
+        return null;
+    }
+
+    /** Whether the live times are still those that a trip was planned with, give or take a minute. */
+    static boolean isUpToDate(Trip trip, LiveTrips live) {
+        for (Trip.Leg ride : trip.rides()) {
+            LiveTrip now = liveTripOf(ride, live);
+            if (now == null ? ride.live : !ride.live || ride.board <= now.lastPassed || Math.abs(now.delay - ride.delay) >= 60) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

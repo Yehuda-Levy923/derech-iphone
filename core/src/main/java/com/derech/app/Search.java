@@ -10,7 +10,7 @@ final class Search {
     private static final int RESULTS_FOR_AIM = 4;
     private static final int RESULTS_FOR_CHEAP = 3;
     // The cheapest route takes the longest to find, up to a few seconds, so it isn't looked for again
-    // with every refresh.
+    // with every refresh unless its buses are running differently.
     private static final int CHEAP_KEPT_SECONDS = 300;
 
     private final Timetable timetable;
@@ -132,7 +132,8 @@ final class Search {
         long now = Live.now();
         return cheapest != null
                 && now - foundAt[Planner.CHEAP] < CHEAP_KEPT_SECONDS
-                && (cheapest.departure() > now || !isNear());
+                && (!isNear()
+                        || cheapest.departure() > now && Planner.isUpToDate(cheapest, Live.trips(timetable)));
     }
 
     /** Shows what is already known for another aim. */

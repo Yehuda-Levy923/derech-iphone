@@ -1,6 +1,7 @@
 package com.derech.app;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import java.io.IOException;
@@ -181,6 +182,29 @@ public class PlannerTest {
 
         assertTrue(best.rides().get(0).live);
         assertEquals(at(TestFeed.SUNDAY, "08:30"), best.arrival());
+    }
+
+    @Test
+    public void noticesWhenLiveTimesChange() throws IOException {
+        Timetable timetable =
+                stopsInARow(2).line("1", "daily", new int[] {1, 2}, 20, "08:00").build();
+        Trip planned = plan(timetable, 1, 2, at(TestFeed.SUNDAY, "07:50"), false).get(0);
+        Planner.LiveTrip bus = new Planner.LiveTrip();
+        bus.day = TestFeed.SUNDAY;
+        bus.lastPassed = -1;
+        Planner.LiveTrips live = line -> new Planner.LiveTrip[] {bus};
+
+        assertTrue(Planner.isUpToDate(planned, null));
+        assertFalse(Planner.isUpToDate(planned, live));
+
+        planned.rides().get(0).live = true;
+        assertTrue(Planner.isUpToDate(planned, live));
+        assertFalse(Planner.isUpToDate(planned, null));
+        bus.delay = 60;
+        assertFalse(Planner.isUpToDate(planned, live));
+        bus.delay = 0;
+        bus.lastPassed = 0;
+        assertFalse(Planner.isUpToDate(planned, live));
     }
 
     @Test
