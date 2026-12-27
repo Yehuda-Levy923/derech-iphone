@@ -27,6 +27,9 @@ let latest: { id: string; bytes: ArrayBuffer } | null = null;
 let status: { id: string; at: number } | null = null;
 const arrivals = new Map<string, { at: number; visits: unknown[] }>();
 let asks: number[] = [];
+// It also turns away many servers altogether. Then there's no use asking again soon.
+let restUntil = 0;
+const REST = 600_000;
 
 async function get(url: string, accept: string): Promise<Response> {
   const response = await fetch(url, { headers: { accept, 'user-agent': 'Derech (personal public transport app)' }, signal: AbortSignal.timeout(12_000) });
@@ -53,12 +56,18 @@ async function predictions(stops: string): Promise<Response> {
   const now = Date.now();
   const missing = codes.filter((code) => now - (arrivals.get(code)?.at ?? 0) > ARRIVALS_KEPT);
   asks = asks.filter((at) => now - at < ASKS_WINDOW);
-  if (missing.length && asks.length < MOST_ASKS) {
+  if (missing.length && asks.length < MOST_ASKS && now > restUntil) {
     asks.push(now);
-    const { visits } = await (await get(ARRIVALS + missing.join('+'), 'application/json')).json();
+    let visits: Record<string, Visit[]> | undefined;
+    try {
+      ({ visits } = await (await get(ARRIVALS + missing.join('+'), 'application/json')).json());
+    } catch (error) {
+      restUntil = now + REST;
+      throw error;
+    }
     for (const code of missing) {
       // Only what Derech reads, a small part of the answer.
-      const kept = ((visits?.[code] ?? []) as Visit[])
+      const kept = (visits?.[code] ?? [])
         .map(({ route_id, departed, eta, timestamp }) => ({ route_id, departed, eta, timestamp }));
       arrivals.set(code, { at: now, visits: kept });
     }

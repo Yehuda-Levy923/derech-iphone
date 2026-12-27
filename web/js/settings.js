@@ -143,7 +143,7 @@ Prices are worked out from the straight line between your stops, with a free cha
 
 Buses' positions: the Ministry's live feed, passed on each minute by the Public Knowledge Workshop's Open Bus project.
 
-Arrival times at a stop, trains included: the Ministry's own predictions, through curlbus.app.
+Arrival times at a stop: the Ministry's own predictions, through curlbus.app. It doesn't always answer, and without it trains show timetable times only.
 
 ● Live means a bus or train is reporting right now. ○ Timetable only means nothing is, so go by it with care. A bus that should be on the road and isn't reporting gets a warning, with how many of its company's buses are reporting, so you can judge it. Not reporting is not the same as cancelled.
 

@@ -41,7 +41,7 @@ It updates itself, and gets each night's new timetable when you open it.
 
 Routes are calculated on the phone. There is no account and no tracking.
 
-It's a web app, so some things the Android version does aren't possible: alerts only work while Derech is open with the screen on, and there's no vibration and no widget.
+It's a web app, so some things the Android version does aren't possible: alerts only work while Derech is open with the screen on, there's no vibration and no widget, and trains often show timetable times only.
 
 ## Building
 
