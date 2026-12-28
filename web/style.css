@@ -98,7 +98,7 @@ button.block { width: calc(100% - 32px); }
 .pair .button { width: auto; margin: 0; }
 .segments { display: flex; gap: 2px; margin: 0 16px; }
 .segments button {
-  flex: 1; min-height: 46px; padding: 4px 6px; text-align: center; font-size: 15px; font-weight: 500;
+  flex: 1; min-height: 46px; padding: 4px 3px; text-align: center; font-size: 15px; font-weight: 500;
   background: var(--surface);
 }
 .segments button.on { background: var(--accent); color: var(--on-accent); }
@@ -141,6 +141,7 @@ button.block { width: calc(100% - 32px); }
 .result .leave { margin-top: 12px; font-size: 22px; font-weight: 700; color: var(--accent); }
 .result .leave.bad { color: var(--bad); }
 .result > button { display: block; width: 100%; }
+.result .leaving { font-size: 38px; font-weight: 700; line-height: 1.1; }
 .result > .better { margin: 8px 0; padding: 9px 12px 10px; background: var(--bg); font-size: 15px; }
 .price { font-weight: 700; white-space: nowrap; }
 

@@ -92,6 +92,7 @@ final class TripViews {
                 .put("fewerRides", trip.fewerRides)
                 .put("duration", Names.formatMinutes(trip.arrival() - trip.departure()))
                 .put("arrive", IsraelTime.formatTime(trip.arrival()))
+                .put("leaveAt", IsraelTime.formatTime(trip.departure()))
                 .put("chips", chips(timetable, trip))
                 .put("urgent", soon && in < 180)
                 .put(

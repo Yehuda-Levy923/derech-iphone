@@ -12,6 +12,7 @@ public final class Engine {
     private static Timetable timetable;
     private static Lines lines;
     private static Search search;
+    private static DaySearch daySearch;
     private static TimeChoice timeChoice;
 
     public static void main(String[] args) {}
@@ -63,6 +64,7 @@ public final class Engine {
         lines = new Lines(loaded);
         timetable = loaded;
         search = null;
+        daySearch = null;
         TripViews.clear();
         Live.reset();
     }
@@ -179,6 +181,8 @@ public final class Engine {
                         Live.now());
             case "time":
                 return time(args);
+            case "days":
+                return days();
             default:
                 return answerAboutTrips(question, args, here);
         }
@@ -199,6 +203,15 @@ public final class Engine {
                 return Json.object().put("more", search.addCheapest());
             case "bestTime":
                 return Json.object().put("more", search.findBestTime());
+            case "bestDay":
+                daySearch = new DaySearch(timetable, args);
+                return null;
+            case "moreOfDay":
+                return Json.object().put("more", daySearch.step()).put("percent", (int) (100 * daySearch.progress()));
+            case "dayResults":
+                return daySearch.view().put("walks", walks(daySearch.unknownWalks()));
+            case "isDayCurrent":
+                return Json.object().put("current", daySearch.isUpToDate());
             case "compare":
                 search.compare(args.number("aim", 0));
                 return null;
@@ -234,11 +247,27 @@ public final class Engine {
     }
 
     private static Json searchState() {
+        return Json.object()
+                .put("codes", numbers(search.stopCodes()))
+                .put("walks", walks(search.unknownWalks()));
+    }
+
+    private static Json walks(List<int[]> pairs) {
         Json walks = Json.array();
-        for (int[] walk : search.unknownWalks()) {
+        for (int[] walk : pairs) {
             walks.add(walk(walk));
         }
-        return Json.object().put("codes", numbers(search.stopCodes())).put("walks", walks);
+        return walks;
+    }
+
+    /** The days of the timetable from today on. */
+    private static Json days() {
+        int today = IsraelTime.dayOf(Live.now());
+        String[] names = new String[Math.max(1, timetable.lastDay() - today + 1)];
+        for (int i = 0; i < names.length; i++) {
+            names[i] = Names.formatDate(today + i, today);
+        }
+        return Json.object().put("today", today).put("names", texts(names));
     }
 
     /** Two stops whose walking path isn't known yet, with their places. */

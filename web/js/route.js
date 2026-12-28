@@ -1,5 +1,5 @@
 // The first screen, and the results of a search.
-import { h, replace, stop, chips, mark, button, icon, segments, open } from './ui.js';
+import { h, replace, stop, chips, mark, button, icon, segments, choose } from './ui.js';
 import { ask, askLive, now, freshPositions, freshWalks, useSettings } from './core.js';
 import * as store from './store.js';
 import * as location from './location.js';
@@ -16,6 +16,8 @@ import { offered, aimOf, usualAim, searchOrder, FASTEST, CHEAPEST } from './aims
 const LEAVE_NOW = 0;
 const LEAVE_AT = 1;
 const ARRIVE_BY = 2;
+const BEST_TIME = 3;
+const TODAY = 'Today';
 
 export const element = h('div.fill', { style: 'display:flex;flex-direction:column' });
 
@@ -23,6 +25,8 @@ let from = HERE;
 let to = null;
 let mode = LEAVE_NOW;
 let chosen = null; // the time picked: { at, name }
+let day = null; // the one picked for the best time, or null for the first that has a way
+let dayName = TODAY;
 let aim = null; // picked for this search only
 let asked = null; // the last question to the route search
 let searchedWith = '';
@@ -36,6 +40,7 @@ let finder = null;
 let resultsList = null;
 let aimRow = null;
 let following = null;
+const progress = h('div.progress', { style: 'margin:0 16px' }, h('div'));
 
 export function shown() {
   if (location.wasAsked()) following ||= location.follow();
@@ -59,6 +64,7 @@ const searchSettings = () => JSON.stringify(['walk', 'pace', 'change', 'trains',
 export function refresh() {
   if (!to) return renderStrip();
   if (mode === LEAVE_NOW && !busy && now() - searchedAt > 28) search(false);
+  if (mode === BEST_TIME && !busy) checkBestTime();
 }
 
 /** What stays above the places on the first screen. */
@@ -141,6 +147,7 @@ export function goTo(place, start) {
   to = place;
   aim = null;
   mode = LEAVE_NOW;
+  day = null;
   results = null;
   asked = null;
   aimRow = null;
@@ -171,6 +178,7 @@ function renderSearch() {
 }
 
 function again() {
+  if (day === null) dayName = TODAY;
   results = null;
   asked = null;
   aimRow = null;
@@ -180,16 +188,27 @@ function again() {
 }
 
 function setMode(next) {
-  if (next === LEAVE_NOW) {
+  if (next === LEAVE_NOW || next === BEST_TIME) {
+    if (next === BEST_TIME && mode === next) return;
     mode = next;
+    day = null;
     again();
     return;
   }
-  const at = chosen && mode !== LEAVE_NOW ? chosen.at
+  const at = chosen && (mode === LEAVE_AT || mode === ARRIVE_BY) ? chosen.at
     : next === ARRIVE_BY ? Math.floor((now() + 7200) / 900) * 900 : Math.floor((now() + 1800) / 300) * 300;
   pickTime(next === ARRIVE_BY ? 'Arrive by' : 'Leave at', at, time => {
     mode = next;
     chosen = time;
+    again();
+  });
+}
+
+async function chooseDay() {
+  const { today, names } = await ask('days');
+  choose('Best time on', names, names.indexOf(dayName), picked => {
+    day = today + picked;
+    dayName = names[picked];
     again();
   });
 }
@@ -201,7 +220,7 @@ async function search(fresh) {
   busy = true;
   if (fresh) {
     results = null;
-    message = 'Working out the best way…';
+    message = working();
     if ((from.here || to.here) && !location.recent(120)) message = 'Finding where you are…';
     renderResults();
   }
@@ -215,9 +234,12 @@ async function search(fresh) {
       : "Couldn't find where you are. Tap “from” and choose a place.";
     return renderResults();
   }
-  message = 'Working out the best way…';
-  if (fresh) renderResults();
+  if (fresh) {
+    message = working();
+    renderResults();
+  }
   ends = [...start, ...goal];
+  if (mode === BEST_TIME) return searchDay(start, goal, current);
   const when = mode === LEAVE_NOW ? now() : chosen.at;
   const near = Math.abs(when - now()) < 7200;
   const used = chosenAim().id;
@@ -258,6 +280,64 @@ async function search(fresh) {
   }
 }
 
+const working = () => mode === BEST_TIME ? 'Checking the whole day…' : 'Working out the best way…';
+
+/** Finds the best time in a day to leave, a step at a time so that a new search doesn't have to wait. */
+async function searchDay(start, goal, current) {
+  searchedWith = searchSettings();
+  const find = async () => {
+    progress.firstChild.style.width = 0;
+    await ask('bestDay', { from: start, to: goal, name: to.here ? 'where you are' : to.name, aim: chosenAim().id, ...day !== null && { day } });
+    for (let more = true; more && current();) {
+      let percent;
+      ({ more, percent } = await ask('moreOfDay'));
+      if (current() && !results) progress.firstChild.style.width = `${percent}%`;
+    }
+    if (!current()) return null;
+    const answer = await ask('dayResults');
+    if (!current()) return null;
+    results = answer;
+    ({ dayName } = answer);
+    message = answer.message || '';
+    searchedAt = now();
+    renderResults();
+    return answer;
+  };
+  try {
+    // Buses that already run may be late. A slow connection shouldn't hold up the rest.
+    await Promise.race([freshPositions(), new Promise(done => setTimeout(done, 1500))]);
+    if (!current()) return;
+    const found = await find();
+    // A whole day takes a while to search again, so only once.
+    if (found && await freshWalks(found.walks) && current()) await find();
+  } catch (error) {
+    if (!current()) return;
+    message = `Something went wrong: ${error.message}`;
+  } finally {
+    if (current()) {
+      busy = false;
+      renderResults();
+    }
+  }
+}
+
+/** Searches again once the best time has passed or live times have changed. */
+async function checkBestTime() {
+  const trips = results?.results || [];
+  if (!trips.length) return;
+  if (trips[0].departure < now()) {
+    if (day !== null) day = Math.max(day, (await ask('days')).today);
+    again();
+    return;
+  }
+  if (now() - searchedAt < 45 || !trips.some(trip => trip.departure - now() < 7200)) return;
+  searchedAt = now();
+  const mine = turn;
+  await freshPositions();
+  const { current } = await ask('isDayCurrent');
+  if (!current && mine === turn && to && !busy) search(false);
+}
+
 const searchAgain = (current, before, walks = false) => current() ? ask('searchAgain', { walks }) : before;
 
 /** Works out every kind of route, and shows each as it is found. */
@@ -292,7 +372,7 @@ async function changeAim(next) {
   aim = next;
   message = '';
   resultsList.scrollTop = 0;
-  if (!asked) return again();
+  if (!asked || mode === BEST_TIME) return again();
   const mine = ++turn;
   await ask('changeAim', { ...asked, aim: next });
   const known = await ask('results', { finished: false });
@@ -312,10 +392,12 @@ function renderResults() {
     riding && h('button.block.strong', { onclick: () => resumeRide() },
       h('div.bold', { style: 'font-size:20px' }, riding.headline), h('div.one', null, riding.detail, '  ›')),
     h('div', { style: 'height:12px' }),
-    segments(['Leave now', 'Leave at', 'Arrive by'], mode, setMode),
-    mode !== LEAVE_NOW && h('button.button', { style: 'margin-top:2px', onclick: () => setMode(mode) }, chosen.name, '  ▾'),
+    segments(['Leave now', 'Leave at', 'Arrive by', 'Best time'], mode, setMode),
+    mode === BEST_TIME && h('button.button', { style: 'margin-top:2px', onclick: chooseDay }, dayName, '  ▾'),
+    (mode === LEAVE_AT || mode === ARRIVE_BY) && h('button.button', { style: 'margin-top:2px', onclick: () => setMode(mode) }, chosen.name, '  ▾'),
     drawAims(),
     message && h('div', { style: 'padding:28px 16px 14px;font-size:18px' }, message),
+    message && mode === BEST_TIME && busy && !results && progress,
     message && results?.outdated && timetableButton(),
     results && drawResults());
   resultsList.scrollTop = scroll;
@@ -334,7 +416,9 @@ function drawAims() {
   const chosen = chosenAim();
   aimRow = h('div.aims', null, offered().map(({ id, name }) =>
     h('button', { class: id === chosen.id ? 'on' : '', 'aria-pressed': String(id === chosen.id), onclick: () => { if (id !== chosen.id) changeAim(id); } },
-      h('div.medium', null, name), h('div.small', null, results?.choices.find(choice => choice.aim === id)?.result || '…'))));
+      h('div.medium', null, name),
+      // One day's best time takes too long to find for every kind.
+      mode !== BEST_TIME && h('div.small', null, results?.choices.find(choice => choice.aim === id)?.result || '…'))));
   return [aimRow, chosen !== usualAim() && button(`Always start with ${chosen.name.toLowerCase()}`, () => {
     store.set('aim', chosen.id);
     useSettings();
@@ -353,11 +437,11 @@ function drawResults() {
     results.tremps?.map(offer => h('button.block', { onclick: () => openTremp(offer) },
       h('div.medium.accent', null, offer.title), h('div.small', null, offer.text))),
     results.tremps?.length === 0 && h('div.pad.small.muted', null, 'No tremp beats the bus on this way.'),
-    others.length > 0 && h('div.section', null, 'Other ways'),
+    others.length > 0 && h('div.section', null, mode === BEST_TIME ? 'At other times of day' : 'Other ways'),
     h('div.divided', null, others.map(otherResult)),
     best.rides > 0 && h('div.pad.muted', { style: 'font-size:13px' }, h('span.live', null, '● live'), '     ○ timetable only',
       busy && RELAY ? '     Checking live buses…' : results.problem && h('div', null, results.problem)),
-    mode !== ARRIVE_BY && button('Later', () => {
+    (mode === LEAVE_NOW || mode === LEAVE_AT) && button('Later', () => {
       const last = Math.max(0, ...results.results.filter(trip => !trip.fewerRides && trip.rides).map(trip => trip.departure));
       if (!last) return;
       ask('time', { at: last + 60 }).then(time => {
@@ -366,7 +450,10 @@ function drawResults() {
         again();
       });
     }),
-    button("I'm getting a ride part of the way", () => openLift({ from, to, ends, when: mode === LEAVE_NOW ? null : chosen, arriveBy: mode === ARRIVE_BY })),
+    button("I'm getting a ride part of the way", async () => openLift({
+      from, to, ends, arriveBy: mode === ARRIVE_BY,
+      when: mode === LEAVE_NOW ? null : mode === BEST_TIME ? await ask('time', { at: results.from }) : chosen,
+    })),
   ];
 }
 
@@ -378,11 +465,12 @@ function topResult(trip) {
   const best = results.bestTime;
   const upper = [
     results.comparison && h('div.muted', { style: 'font-size:15px;margin-bottom:6px' }, results.comparison),
-    h('div.row', { style: 'align-items:flex-end' }, h('div.length.grow', null, trip.duration),
+    h('div.row', { style: 'align-items:flex-end' },
+      mode === BEST_TIME ? h('div.grow', null, h('div.small.muted', null, 'leave'), h('div.leaving', null, trip.leaveAt)) : h('div.length.grow', null, trip.duration),
       h('div.end', null, h('div.small.muted', null, 'arrive'), h('div.arrive', null, trip.arrive))),
     h('div.row', { style: 'align-items:flex-end' }, h('div.grow', null, chips(trip.chips)),
       trip.fare && h('div.price', { style: 'font-size:22px' }, trip.fare.text)),
-    h('div.leave', { class: trip.urgent ? 'bad' : '' }, trip.leave),
+    mode === BEST_TIME ? h('div.leave', null, trip.duration) : h('div.leave', { class: trip.urgent ? 'bad' : '' }, trip.leave),
   ];
   const lower = [
     trip.first && h('div.row.top', { style: 'margin-top:3px' },
@@ -395,13 +483,14 @@ function topResult(trip) {
       h('button.better', { onclick: () => openTrip(best.trip) }, h('div.bold.accent', { style: 'font-size:18px' }, best.title), h('div', null, best.text)),
       h('button', show, lower));
   }
-  const line = best ? best.none : busy && trip.rides > 0 && mode !== ARRIVE_BY && 'Best time to leave: …';
+  const line = mode === BEST_TIME ? results.usual : best ? best.none : busy && trip.rides > 0 && mode !== ARRIVE_BY && 'Better time: …';
   return h('button.result', show, upper, line && h('div.muted', { style: 'font-size:15px;margin:2px 0 4px' }, line), lower);
 }
 
 function otherResult(trip) {
+  const [first, second] = mode === BEST_TIME ? [trip.leaveAt, trip.duration] : [trip.duration, trip.leaveShort];
   return h('button.item', { onclick: () => openTrip(trip.id) },
-    h('div.row', null, h('div.bold.grow', { style: 'font-size:20px' }, trip.duration, h('span.muted', { style: 'font-weight:400;font-size:15px' }, `  ${trip.leaveShort}`)),
+    h('div.row', null, h('div.bold.grow', { style: 'font-size:20px' }, first, h('span.muted', { style: 'font-weight:400;font-size:15px' }, `  ${second}`)),
       h('div', { style: 'font-size:18px' }, h('span.small.muted', null, 'arrive '), h('span.medium', null, trip.arrive))),
     h('div.row', { style: 'margin-top:6px;font-size:16px' }, h('div.grow', null, chips(trip.chips)),
       trip.fare && h('span.price', null, trip.fare.text)),

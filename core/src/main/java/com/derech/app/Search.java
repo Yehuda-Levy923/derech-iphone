@@ -226,15 +226,26 @@ final class Search {
             return json.put("message", finished ? noResults() : null)
                     .put("outdated", IsraelTime.dayOf(when) > timetable.lastDay());
         }
+        return addNotice(json, timetable, now)
+                .put("problem", isNear() ? Live.problem : null)
+                .put("comparison", comparison())
+                .put("bestTime", bestTime(now))
+                .put("tremps", tremps(now));
+    }
+
+    /** Says if the timetable needs updating. */
+    static Json addNotice(Json json, Timetable timetable, long now) {
         int daysLeft = timetable.lastDay() - IsraelTime.dayOf(now);
         if (daysLeft < 0) {
             json.put("notice", "The timetable has run out.").put("outdated", true);
         } else if (daysLeft < 3) {
             json.put("notice", "The timetable runs out on " + Names.formatDate(timetable.lastDay(), -9) + ".");
         }
-        return json.put("problem", isNear() ? Live.problem : null).put("comparison", comparison())
-                .put("bestTime", bestTime(now))
-                .put("tremps", tremps(now));
+        return json;
+    }
+
+    static String timetableEnds(Timetable timetable) {
+        return "The timetable on your phone ends on " + Names.formatDate(timetable.lastDay(), -9) + ".";
     }
 
     private boolean isTimeCurrent(BestTime found) {
@@ -253,7 +264,7 @@ final class Search {
         if (best == bestTime.first) {
             return bestTime.until <= now
                     ? json
-                    : json.put("none", "No better time to leave before " + IsraelTime.formatTime(bestTime.until));
+                    : json.put("none", "No better time before " + IsraelTime.formatTime(bestTime.until));
         }
         long minutesShorter = Math.round(bestTime.first.seconds() / 60.0) - Math.round(best.seconds() / 60.0);
         if (best.departure() < now || minutesShorter <= 0) {
@@ -263,7 +274,7 @@ final class Search {
         int today = IsraelTime.dayOf(now);
         String dayName = day == today ? "" : Names.formatDate(day, today).replace("Tomorrow", "tomorrow") + " ";
         return json.put("trip", TripViews.open(best, ends(), name).id)
-                .put("title", "Best time to leave: " + dayName + IsraelTime.formatTime(best.departure()))
+                .put("title", "Better time: " + dayName + IsraelTime.formatTime(best.departure()))
                 .put(
                         "text",
                         Names.formatMinutes(minutesShorter * 60) + " shorter, arrive "
@@ -272,7 +283,7 @@ final class Search {
 
     private String noResults() {
         if (IsraelTime.dayOf(when) > timetable.lastDay()) {
-            return "The timetable on your phone ends on " + Names.formatDate(timetable.lastDay(), -9) + ".";
+            return timetableEnds(timetable);
         }
         return "No way found by the end of the next day. Try a longer walk in Settings.";
     }

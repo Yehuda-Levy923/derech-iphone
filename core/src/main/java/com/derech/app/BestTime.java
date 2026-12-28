@@ -46,11 +46,8 @@ final class BestTime {
     private List<Trip> promising;
     private int next;
     private int othersLeft;
-    // Between which times to look for the chosen kind of route, or 0, and what was found there.
-    private long gapStart;
-    private long gapEnd;
-    private final List<Trip> inGap = new ArrayList<>();
-    private int triesLeft;
+    // Where to look for the chosen kind of route, or null.
+    private GapSearch gap;
 
     /**
      * @param planner for the kind of route the user chose
@@ -108,7 +105,7 @@ final class BestTime {
             }
             return true;
         }
-        if (gapEnd > 0) {
+        if (gap != null) {
             searchGap();
             return true;
         }
@@ -150,10 +147,8 @@ final class BestTime {
                     return false;
                 }
                 int index = later.indexOf(fast);
-                gapStart = (index == 0 ? first : later.get(index - 1)).departure() + 30;
-                gapEnd = fast.departure();
-                inGap.clear();
-                triesLeft = othersLeft * 2;
+                long start = (index == 0 ? first : later.get(index - 1)).departure() + 30;
+                gap = new GapSearch(planner, ends, first.departure(), start, fast.departure(), othersLeft);
             }
             return true;
         }
@@ -162,28 +157,17 @@ final class BestTime {
 
     /** Looks for the next trip of the chosen kind that leaves in the gap. */
     private void searchGap() {
-        List<Trip> found =
-                planner.departures(ends[0], ends[1], ends[2], ends[3], first.departure(), gapStart, gapEnd, 1);
-        triesLeft--;
-        if (found.isEmpty()) {
-            // A gap with nothing in it counts as one trip too.
-            othersLeft -= inGap.isEmpty() ? 1 : 0;
-            gapEnd = 0;
-            return;
-        }
-        Trip other = found.get(0);
-        // Leaving a little later for the same buses isn't another trip.
-        if (inGap.stream().noneMatch(other::sameRides)) {
-            inGap.add(other);
-            othersLeft--;
+        Trip other = gap.next();
+        if (other != null) {
             consider(other);
         }
-        gapStart = Math.max(gapStart, other.departure()) + 30;
-        if (othersLeft <= 0) {
-            until = 0;
-        }
-        if (othersLeft <= 0 || triesLeft <= 0 || gapStart > gapEnd) {
-            gapEnd = 0;
+        if (gap.isDone) {
+            // A gap with nothing in it counts as one trip too.
+            othersLeft -= Math.max(1, gap.found());
+            if (gap.isFull()) {
+                until = 0;
+            }
+            gap = null;
         }
     }
 
