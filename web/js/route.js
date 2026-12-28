@@ -4,7 +4,7 @@ import { ask, askLive, now, freshPositions, freshWalks, useSettings } from './co
 import * as store from './store.js';
 import * as location from './location.js';
 import { placeFinder, choosePlace, placeName, pointOf, HERE, boardRow } from './places.js';
-import { pickTime } from './time.js';
+import { pickTime, pickRange } from './time.js';
 import { openTrip } from './trip.js';
 import { startRide, rideNow, resumeRide } from './ride.js';
 import { openAboard, openLift, openTremp } from './road.js';
@@ -17,7 +17,7 @@ const LEAVE_NOW = 0;
 const LEAVE_AT = 1;
 const ARRIVE_BY = 2;
 const BEST_TIME = 3;
-const TODAY = 'Today';
+const HALF_HOUR = 1800;
 
 export const element = h('div.fill', { style: 'display:flex;flex-direction:column' });
 
@@ -25,8 +25,8 @@ let from = HERE;
 let to = null;
 let mode = LEAVE_NOW;
 let chosen = null; // the time picked: { at, name }
-let day = null; // the one picked for the best time, or null for the first that has a way
-let dayName = TODAY;
+let range = null; // when to look for the best time: { day, start, end, isAnyTime, name }
+let before = LEAVE_NOW; // the mode to go back to from the best time
 let aim = null; // picked for this search only
 let asked = null; // the last question to the route search
 let searchedWith = '';
@@ -147,7 +147,6 @@ export function goTo(place, start) {
   to = place;
   aim = null;
   mode = LEAVE_NOW;
-  day = null;
   results = null;
   asked = null;
   aimRow = null;
@@ -178,7 +177,6 @@ function renderSearch() {
 }
 
 function again() {
-  if (day === null) dayName = TODAY;
   results = null;
   asked = null;
   aimRow = null;
@@ -188,14 +186,13 @@ function again() {
 }
 
 function setMode(next) {
-  if (next === LEAVE_NOW || next === BEST_TIME) {
-    if (next === BEST_TIME && mode === next) return;
+  if (next === LEAVE_NOW) {
     mode = next;
-    day = null;
     again();
     return;
   }
-  const at = chosen && (mode === LEAVE_AT || mode === ARRIVE_BY) ? chosen.at
+  const current = mode === BEST_TIME ? before : mode;
+  const at = chosen && current !== LEAVE_NOW ? chosen.at
     : next === ARRIVE_BY ? Math.floor((now() + 7200) / 900) * 900 : Math.floor((now() + 1800) / 300) * 300;
   pickTime(next === ARRIVE_BY ? 'Arrive by' : 'Leave at', at, time => {
     mode = next;
@@ -204,13 +201,34 @@ function setMode(next) {
   });
 }
 
-async function chooseDay() {
-  const { today, names } = await ask('days');
-  choose('Best time on', names, names.indexOf(dayName), picked => {
-    day = today + picked;
-    dayName = names[picked];
+/** Asks for the times to leave between, starting with the last ones or the next four hours. */
+function chooseRange() {
+  const at = mode === LEAVE_NOW ? now() : mode === BEST_TIME ? range.at : chosen.at;
+  const { day, start, end } = range || {};
+  const wanted = mode === BEST_TIME && !range.isAnyTime ? { day, start, end } : store.get('bestHours') || {};
+  pickRange({ at, ...wanted }, picked => {
+    if (!picked.isAnyTime) store.set('bestHours', { start: Math.floor(picked.start / HALF_HOUR) * HALF_HOUR, end: picked.end });
+    if (mode !== BEST_TIME) before = mode;
+    mode = BEST_TIME;
+    range = picked;
     again();
   });
+}
+
+/** What the best time goes by. */
+function chooseKind() {
+  const kinds = offered();
+  choose('Kind of route', kinds.map(({ name }) => name), kinds.indexOf(chosenAim()), picked => {
+    aim = kinds[picked].id;
+    again();
+  });
+}
+
+/** Goes back to one kind of route, at the time that was set before. */
+function leaveBestTime(next) {
+  mode = before;
+  aim = next;
+  again();
 }
 
 /** Answers with what's known first, and improves it as live times and streets come in. */
@@ -239,7 +257,7 @@ async function search(fresh) {
     renderResults();
   }
   ends = [...start, ...goal];
-  if (mode === BEST_TIME) return searchDay(start, goal, current);
+  if (mode === BEST_TIME) return searchRange(start, goal, current);
   const when = mode === LEAVE_NOW ? now() : chosen.at;
   const near = Math.abs(when - now()) < 7200;
   const used = chosenAim().id;
@@ -280,24 +298,24 @@ async function search(fresh) {
   }
 }
 
-const working = () => mode === BEST_TIME ? 'Checking the whole day…' : 'Working out the best way…';
+const working = () => mode === BEST_TIME ? 'Comparing every departure…' : 'Working out the best way…';
 
-/** Finds the best time in a day to leave, a step at a time so that a new search doesn't have to wait. */
-async function searchDay(start, goal, current) {
+/** Finds the best time to leave in the range, a step at a time so that a new search doesn't have to wait. */
+async function searchRange(start, goal, current) {
   searchedWith = searchSettings();
   const find = async () => {
     progress.firstChild.style.width = 0;
-    await ask('bestDay', { from: start, to: goal, name: to.here ? 'where you are' : to.name, aim: chosenAim().id, ...day !== null && { day } });
+    await ask('bestDeparture', { from: start, to: goal, name: to.here ? 'where you are' : to.name, aim: chosenAim().id, day: range.day, start: range.start, end: range.end });
     for (let more = true; more && current();) {
       let percent;
-      ({ more, percent } = await ask('moreOfDay'));
+      ({ more, percent } = await ask('moreDepartures'));
       if (current() && !results) progress.firstChild.style.width = `${percent}%`;
     }
     if (!current()) return null;
-    const answer = await ask('dayResults');
+    const answer = await ask('rangeResults');
     if (!current()) return null;
     results = answer;
-    ({ dayName } = answer);
+    ({ range } = answer);
     message = answer.message || '';
     searchedAt = now();
     renderResults();
@@ -308,7 +326,7 @@ async function searchDay(start, goal, current) {
     await Promise.race([freshPositions(), new Promise(done => setTimeout(done, 1500))]);
     if (!current()) return;
     const found = await find();
-    // A whole day takes a while to search again, so only once.
+    // This takes a while to search again, so only once.
     if (found && await freshWalks(found.walks) && current()) await find();
   } catch (error) {
     if (!current()) return;
@@ -326,7 +344,6 @@ async function checkBestTime() {
   const trips = results?.results || [];
   if (!trips.length) return;
   if (trips[0].departure < now()) {
-    if (day !== null) day = Math.max(day, (await ask('days')).today);
     again();
     return;
   }
@@ -334,7 +351,7 @@ async function checkBestTime() {
   searchedAt = now();
   const mine = turn;
   await freshPositions();
-  const { current } = await ask('isDayCurrent');
+  const { current } = await ask('isRangeCurrent');
   if (!current && mine === turn && to && !busy) search(false);
 }
 
@@ -372,7 +389,7 @@ async function changeAim(next) {
   aim = next;
   message = '';
   resultsList.scrollTop = 0;
-  if (!asked || mode === BEST_TIME) return again();
+  if (!asked) return again();
   const mine = ++turn;
   await ask('changeAim', { ...asked, aim: next });
   const known = await ask('results', { finished: false });
@@ -392,8 +409,7 @@ function renderResults() {
     riding && h('button.block.strong', { onclick: () => resumeRide() },
       h('div.bold', { style: 'font-size:20px' }, riding.headline), h('div.one', null, riding.detail, '  ›')),
     h('div', { style: 'height:12px' }),
-    segments(['Leave now', 'Leave at', 'Arrive by', 'Best time'], mode, setMode),
-    mode === BEST_TIME && h('button.button', { style: 'margin-top:2px', onclick: chooseDay }, dayName, '  ▾'),
+    segments(['Leave now', 'Leave at', 'Arrive by'], mode, setMode),
     (mode === LEAVE_AT || mode === ARRIVE_BY) && h('button.button', { style: 'margin-top:2px', onclick: () => setMode(mode) }, chosen.name, '  ▾'),
     drawAims(),
     message && h('div', { style: 'padding:28px 16px 14px;font-size:18px' }, message),
@@ -414,11 +430,18 @@ const timetableButton = () => button('Update the timetable', openTimetable);
 /** The kinds of route to choose from, each with when it gets there. */
 function drawAims() {
   const chosen = chosenAim();
-  aimRow = h('div.aims', null, offered().map(({ id, name }) =>
-    h('button', { class: id === chosen.id ? 'on' : '', 'aria-pressed': String(id === chosen.id), onclick: () => { if (id !== chosen.id) changeAim(id); } },
-      h('div.medium', null, name),
-      // One day's best time takes too long to find for every kind.
-      mode !== BEST_TIME && h('div.small', null, results?.choices.find(choice => choice.aim === id)?.result || '…'))));
+  const isBest = mode === BEST_TIME;
+  const chip = (name, detail, isOn, onclick) =>
+    h('button', { class: isOn ? 'on' : '', 'aria-pressed': String(isOn), onclick }, h('div.medium', null, name), detail && h('div.small', null, detail));
+  const kinds = offered().map(({ id, name }) => isBest
+    ? chip(name, null, false, () => leaveBestTime(id))
+    : chip(name, results?.choices.find(choice => choice.aim === id)?.result || '…', id === chosen.id, () => { if (id !== chosen.id) changeAim(id); }));
+  // Second, so that it's in view without scrolling.
+  kinds.splice(1, 0, chip('Best time', !isBest && 'pick times', isBest, chooseRange));
+  aimRow = h('div.aims', null, kinds);
+  if (isBest) {
+    return [aimRow, h('div.ranges', null, button([range.name, '  ▾'], chooseRange), button([chosen.name, '  ▾'], chooseKind))];
+  }
   return [aimRow, chosen !== usualAim() && button(`Always start with ${chosen.name.toLowerCase()}`, () => {
     store.set('aim', chosen.id);
     useSettings();
@@ -437,10 +460,10 @@ function drawResults() {
     results.tremps?.map(offer => h('button.block', { onclick: () => openTremp(offer) },
       h('div.medium.accent', null, offer.title), h('div.small', null, offer.text))),
     results.tremps?.length === 0 && h('div.pad.small.muted', null, 'No tremp beats the bus on this way.'),
-    others.length > 0 && h('div.section', null, mode === BEST_TIME ? 'At other times of day' : 'Other ways'),
+    others.length > 0 && h('div.section', null, mode === BEST_TIME ? 'At other times' : 'Other ways'),
     h('div.divided', null, others.map(otherResult)),
     best.rides > 0 && h('div.pad.muted', { style: 'font-size:13px' }, h('span.live', null, '● live'), '     ○ timetable only',
-      busy && RELAY ? '     Checking live buses…' : results.problem && h('div', null, results.problem)),
+      busy && RELAY && mode !== BEST_TIME ? '     Checking live buses…' : results.problem && h('div', null, results.problem)),
     (mode === LEAVE_NOW || mode === LEAVE_AT) && button('Later', () => {
       const last = Math.max(0, ...results.results.filter(trip => !trip.fewerRides && trip.rides).map(trip => trip.departure));
       if (!last) return;
@@ -452,7 +475,7 @@ function drawResults() {
     }),
     button("I'm getting a ride part of the way", async () => openLift({
       from, to, ends, arriveBy: mode === ARRIVE_BY,
-      when: mode === LEAVE_NOW ? null : mode === BEST_TIME ? await ask('time', { at: results.from }) : chosen,
+      when: mode === LEAVE_NOW ? null : mode === BEST_TIME ? await ask('time', { at: Math.max(now(), range.at) }) : chosen,
     })),
   ];
 }

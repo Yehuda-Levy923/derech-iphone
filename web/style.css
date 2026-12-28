@@ -96,9 +96,12 @@ button.block { width: calc(100% - 32px); }
 }
 .button.main { min-height: 52px; background: var(--accent); color: var(--on-accent); font-size: 17px; }
 .pair .button { width: auto; margin: 0; }
+.ranges { display: flex; gap: 2px; margin: 2px 16px 0; }
+.ranges .button { flex: 1; width: auto; margin: 0; padding: 6px; }
+.ranges .button:first-child { flex: 1.7; }
 .segments { display: flex; gap: 2px; margin: 0 16px; }
 .segments button {
-  flex: 1; min-height: 46px; padding: 4px 3px; text-align: center; font-size: 15px; font-weight: 500;
+  flex: 1; min-height: 46px; padding: 4px 6px; text-align: center; font-size: 15px; font-weight: 500;
   background: var(--surface);
 }
 .segments button.on { background: var(--accent); color: var(--on-accent); }
@@ -185,12 +188,16 @@ button.block { width: calc(100% - 32px); }
 .option { display: flex; gap: 12px; align-items: center; width: 100%; min-height: 54px; padding: 8px 16px; }
 .option::before { content: ""; width: 14px; height: 14px; border: 2px solid var(--muted); flex: none; }
 .option.on::before { background: var(--accent); border-color: var(--accent); }
+.wheel-names { display: flex; margin: 0 16px; text-align: center; font-size: 14px; color: var(--muted); }
+.wheel-names div { flex: 1; }
 .wheels { position: relative; display: flex; height: 230px; margin: 0 16px; overflow: hidden; }
 .wheels::before { content: ""; position: absolute; left: 0; right: 0; top: 92px; height: 46px; background: var(--surface); }
 .wheel { position: relative; flex: 1; overflow-y: scroll; scroll-snap-type: y mandatory; scrollbar-width: none; padding: 92px 0; overscroll-behavior: contain; }
 .wheel::-webkit-scrollbar { display: none; }
 .wheel:first-child { flex: 1.7; }
-.wheel div { height: 46px; line-height: 46px; text-align: center; font-size: 20px; scroll-snap-align: center; color: var(--muted); }
+.range > :first-child { flex: 1.2; }
+@media (max-width: 374px) { .range .wheel div { font-size: 17px; } }
+.wheel div { white-space: nowrap; height: 46px; line-height: 46px; text-align: center; font-size: 20px; scroll-snap-align: center; color: var(--muted); }
 .wheel div.on { color: var(--ink); font-weight: 700; }
 
 .toast { position: absolute; z-index: 40; left: 12px; right: 12px; bottom: calc(68px + var(--bottom)); padding: 14px 16px; background: var(--ink); color: var(--bg); }

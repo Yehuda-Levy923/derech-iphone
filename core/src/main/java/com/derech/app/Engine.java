@@ -12,8 +12,9 @@ public final class Engine {
     private static Timetable timetable;
     private static Lines lines;
     private static Search search;
-    private static DaySearch daySearch;
+    private static RangeSearch rangeSearch;
     private static TimeChoice timeChoice;
+    private static RangeChoice rangeChoice;
 
     public static void main(String[] args) {}
 
@@ -64,7 +65,7 @@ public final class Engine {
         lines = new Lines(loaded);
         timetable = loaded;
         search = null;
-        daySearch = null;
+        rangeSearch = null;
         TripViews.clear();
         Live.reset();
     }
@@ -181,8 +182,8 @@ public final class Engine {
                         Live.now());
             case "time":
                 return time(args);
-            case "days":
-                return days();
+            case "range":
+                return range(args);
             default:
                 return answerAboutTrips(question, args, here);
         }
@@ -203,15 +204,15 @@ public final class Engine {
                 return Json.object().put("more", search.addCheapest());
             case "bestTime":
                 return Json.object().put("more", search.findBestTime());
-            case "bestDay":
-                daySearch = new DaySearch(timetable, args);
+            case "bestDeparture":
+                rangeSearch = new RangeSearch(timetable, args);
                 return null;
-            case "moreOfDay":
-                return Json.object().put("more", daySearch.step()).put("percent", (int) (100 * daySearch.progress()));
-            case "dayResults":
-                return daySearch.view().put("walks", walks(daySearch.unknownWalks()));
-            case "isDayCurrent":
-                return Json.object().put("current", daySearch.isUpToDate());
+            case "moreDepartures":
+                return Json.object().put("more", rangeSearch.step()).put("percent", (int) (100 * rangeSearch.progress()));
+            case "rangeResults":
+                return rangeSearch.view().put("walks", walks(rangeSearch.unknownWalks()));
+            case "isRangeCurrent":
+                return Json.object().put("current", rangeSearch.isUpToDate());
             case "compare":
                 search.compare(args.number("aim", 0));
                 return null;
@@ -260,15 +261,39 @@ public final class Engine {
         return walks;
     }
 
-    /** The days of the timetable from today on. */
-    private static Json days() {
-        int today = IsraelTime.dayOf(Live.now());
-        String[] names = new String[Math.max(1, timetable.lastDay() - today + 1)];
-        for (int i = 0; i < names.length; i++) {
-            names[i] = Names.formatDate(today + i, today);
+    /** The wheels for choosing a range, starting with the page's last one or the next four hours. */
+    private static Json range(Args args) {
+        long now = Live.now();
+        if (args.has("at")) {
+            long at = Math.max(now, args.time("at"));
+            int second = IsraelTime.secondOfDay(at);
+            TimeRange wanted = args.has("end")
+                    ? RangeSearch.rangeOf(args)
+                    : new TimeRange(0, second, second + 4 * 3600);
+            rangeChoice = new RangeChoice(
+                    now, timetable.lastDay(), args.has("day") ? wanted : wanted.onDay(IsraelTime.dayOf(at)));
+        } else if (args.has("pickDay")) {
+            rangeChoice.selectDay(args.number("pickDay", 0));
+        } else if (args.has("pickFrom")) {
+            rangeChoice.selectFrom(args.number("pickFrom", 0));
+        } else {
+            rangeChoice.to = args.number("pickTo", 0);
         }
-        return Json.object().put("today", today).put("names", texts(names));
+        int day = rangeChoice.days[rangeChoice.day];
+        String[] dayNames = rangeChoice.dayNames();
+        String dayName = dayNames[rangeChoice.day];
+        return Json.object()
+                .put("days", texts(dayNames))
+                .put("day", rangeChoice.day)
+                .put("starts", texts(rangeChoice.startNames()))
+                .put("start", rangeChoice.from)
+                .put("ends", texts(rangeChoice.endNames()))
+                .put("end", rangeChoice.to)
+                .put("range", RangeSearch.describe(rangeChoice.selected()))
+                .put("anyTime", RangeSearch.describe(TimeRange.anyTime(day)))
+                .put("anyTimeName", "Any time " + (rangeChoice.day < 2 ? dayName.toLowerCase() : dayName));
     }
+
 
     /** Two stops whose walking path isn't known yet, with their places. */
     private static Json walk(int[] stops) {

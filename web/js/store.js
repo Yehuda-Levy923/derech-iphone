@@ -5,7 +5,7 @@ const DEFAULTS = {
   learn: true, footpaths: true, sound: true,
   lastHome: false, home: null, homeFrom: null,
   savedPlaces: [], recentPlaces: [], starredBuses: [], starredLines: [], starredStops: [], recentBuses: [],
-  ride: null, lastPlace: null, askedPlace: false, mapStops: true, mapBuses: true,
+  ride: null, bestHours: null, lastPlace: null, askedPlace: false, mapStops: true, mapBuses: true,
 };
 const MOST_RECENT = 12;
 

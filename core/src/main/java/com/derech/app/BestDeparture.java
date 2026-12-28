@@ -5,16 +5,15 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * Finds the best time in a whole day to leave the house: the one with the least time on the way.
+ * Finds the best time to leave the house within a range of times: the one with the least time on the way.
  *
  * <p>It works in short steps, so that a new search never has to wait for it to finish.
  */
-final class BestDay {
-    // From this hour until midnight. Few people would choose to leave at night.
-    private static final int FIRST_HOUR = 6;
-    // A best time is found for each part of the day, in hours.
-    private static final int PART = 3;
-    private static final int PARTS = (24 - FIRST_HOUR) / PART;
+final class BestDeparture {
+    // The range is split into parts, and a best time is found for each.
+    private static final int MOST_PARTS = 6;
+    private static final int SHORTEST_PART = 3600;
+    private static final int LONGEST_WAIT = 4 * 3600;
     private static final int MOST_DEPARTURES = 1000;
     private static final int DEPARTURES_A_STEP = 2;
     // Times this close count as equal, and the earliest is best.
@@ -25,10 +24,10 @@ final class BestDay {
     // Far trips can take long, so stop looking after this. The most promising come first.
     private static final int MOST_LOOKING_MILLIS = 5000;
 
-    final int day;
-    /** The best time, followed by the best ones in other parts of the day, soonest first. */
+    final TimeRange range;
+    /** The best time, followed by the best ones in other parts of the range, soonest first. */
     final List<Trip> trips = new ArrayList<>();
-    /** How long the fastest trips of that day usually take, in seconds. */
+    /** How long the fastest trips in the range usually take, in seconds. */
     long usualSeconds;
 
     private final Timetable timetable;
@@ -38,6 +37,7 @@ final class BestDay {
     private final double[] ends;
     private final long from;
     private final long until;
+    private final int partSeconds;
 
     // Every departure of the fastest kind, soonest first.
     private final List<Trip> fastest = new ArrayList<>();
@@ -56,30 +56,27 @@ final class BestDay {
      * @param planner for the kind of route the user chose
      * @param now times before this are left out
      */
-    BestDay(Timetable timetable, Planner planner, Planner.Options options, double[] ends, int day, long now) {
-        this.day = day;
+    BestDeparture(
+            Timetable timetable, Planner planner, Planner.Options options, double[] ends, TimeRange range, long now) {
+        this.range = range;
         this.timetable = timetable;
         this.planner = planner;
         this.options = options;
         this.ends = ends;
         fastPlanner = planner.helper(Planner.FAST);
-        from = Math.max(now, startOf(day));
-        until = IsraelTime.wallMidnight(day + 1) - 60;
+        from = Math.max(now, range.start());
+        until = range.end();
+        partSeconds = Math.max(SHORTEST_PART, (range.to - range.from + MOST_PARTS - 1) / MOST_PARTS);
     }
 
-    static long startOf(int day) {
-        return IsraelTime.wallMidnight(day) + FIRST_HOUR * 3600;
-    }
-
-    /** Does the next part of the work. Answers whether there is more. If nothing leaves that day, there are no trips. */
+    /** Does the next part of the work. Answers whether there is more. If nothing leaves in the range, there are no trips. */
     boolean step() {
         if (!isFastestKnown) {
             if (!findDepartures()) {
                 isFastestKnown = true;
-                candidates.addAll(fastest);
                 chooseWhereToLook();
             }
-            return !isFastestKnown || !fastest.isEmpty();
+            return !isFastestKnown || !candidates.isEmpty();
         }
         if (contest == null) {
             if (gap != null || !places.isEmpty() && System.currentTimeMillis() - lookingSince <= MOST_LOOKING_MILLIS) {
@@ -120,18 +117,23 @@ final class BestDay {
     }
 
     private void chooseWhereToLook() {
-        if (fastest.isEmpty()) {
+        Collections.sort(fastest, (a, b) -> Long.compare(a.departure(), b.departure()));
+        for (Trip trip : fastest) {
+            if (!isStranded(trip)) {
+                candidates.add(trip);
+            }
+        }
+        if (candidates.isEmpty()) {
             return;
         }
-        Collections.sort(fastest, (a, b) -> Long.compare(a.departure(), b.departure()));
-        List<Trip> byLength = new ArrayList<>(fastest);
+        List<Trip> byLength = new ArrayList<>(candidates);
         Collections.sort(byLength, (a, b) -> Long.compare(a.seconds(), b.seconds()));
         usualSeconds = byLength.get(byLength.size() / 2).seconds();
         if (options.aim == Planner.FAST) {
             return;
         }
         Collections.sort(byLength, (a, b) -> Double.compare(lowestScore(a), lowestScore(b)));
-        int[] looks = new int[PARTS];
+        int[] looks = new int[MOST_PARTS];
         for (Trip trip : byLength) {
             boolean isRoomLeft = options.aim == Planner.CHEAP
                     ? places.size() < LOOKS_FOR_CHEAPEST
@@ -153,12 +155,23 @@ final class BestDay {
             gap = new GapSearch(planner, ends, start - 1800, start, fastest.get(index).departure(), 2);
         }
         Trip found = gap.next();
-        if (found != null) {
+        if (found != null && !isStranded(found)) {
             candidates.add(found);
         }
         if (gap.isDone) {
             gap = null;
         }
+    }
+
+    /** Whether a trip waits for hours on the way, such as over Shabbat or until morning. */
+    private static boolean isStranded(Trip trip) {
+        List<Trip.Leg> rides = trip.rides();
+        for (int i = 1; i < rides.size(); i++) {
+            if (rides.get(i).from - rides.get(i - 1).to > LONGEST_WAIT) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void addWinner() {
@@ -171,9 +184,9 @@ final class BestDay {
         }
     }
 
-    /** Goes on to the next part of the day that has any trips. Answers whether there is one. */
+    /** Goes on to the next part of the range that has any trips. Answers whether there is one. */
     private boolean nextPart() {
-        while (++part < PARTS) {
+        while (++part < MOST_PARTS) {
             List<Trip> inPart = new ArrayList<>();
             for (Trip trip : candidates) {
                 if (partOf(trip) == part) {
@@ -189,7 +202,7 @@ final class BestDay {
     }
 
     private int partOf(Trip trip) {
-        return Math.max(0, Math.min(PARTS - 1, (IsraelTime.hourOf(trip.departure()) - FIRST_HOUR) / PART));
+        return (int) Math.max(0, Math.min(MOST_PARTS - 1, (trip.departure() - range.start()) / partSeconds));
     }
 
     /** Finds the best of some trips. Their risk is only worked out for those that could win, one at a time. */

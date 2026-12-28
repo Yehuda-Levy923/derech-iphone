@@ -3,8 +3,8 @@ package com.derech.app;
 import java.util.ArrayList;
 import java.util.List;
 
-/** The search for the best time in a day to leave, and its results. */
-final class DaySearch {
+/** The search for the best time to leave in a range, and its results. */
+final class RangeSearch {
     // How many days to try if nothing leaves on the first.
     private static final int DAYS = 7;
 
@@ -12,34 +12,41 @@ final class DaySearch {
     private final double[] ends;
     private final String name;
     private final int aim;
-    private final boolean isDayChosen;
+    // If any time today will do and nothing is left, the next days will too.
+    private final boolean isAnyDay;
     private final int lastDay;
+    private final TimeRange wanted;
 
-    private int day;
+    private TimeRange range;
     private int walkingSeconds = Planner.INFINITY;
-    private BestDay best;
+    private BestDeparture best;
 
-    DaySearch(Timetable timetable, Args args) {
+    RangeSearch(Timetable timetable, Args args) {
         this.timetable = timetable;
         double[] from = args.point("from");
         double[] to = args.point("to");
         ends = new double[] {from[0], from[1], to[0], to[1]};
         name = args.text("name");
         aim = Settings.usable(args.number("aim", Settings.aim));
-        isDayChosen = args.has("day");
         int today = IsraelTime.dayOf(Live.now());
-        day = Math.max(today, args.number("day", today));
-        lastDay = isDayChosen ? day : Math.min(day + DAYS - 1, timetable.lastDay());
+        TimeRange asked = rangeOf(args);
+        isAnyDay = asked.isAnyTime() && asked.day <= today;
+        wanted = isAnyDay ? TimeRange.anyTime(today) : asked;
+        range = wanted;
+        lastDay = isAnyDay ? Math.min(today + DAYS - 1, timetable.lastDay()) : range.day;
         start();
     }
 
     private void start() {
         Planner.Options options = Settings.options().withAim(aim);
-        boolean isToday = day == IsraelTime.dayOf(Live.now());
         Planner planner = Planner.withUsualDelays(
-                timetable, options, isToday ? Live.trips(timetable) : null, IsraelTime.midnight(day) + 12 * 3600);
+                timetable, options, live(), IsraelTime.midnight(range.day) + 12 * 3600);
         walkingSeconds = planner.walkingSeconds(ends[0], ends[1], ends[2], ends[3]);
-        best = new BestDay(timetable, planner, options, ends, day, Live.now());
+        best = new BestDeparture(timetable, planner, options, ends, range, Live.now());
+    }
+
+    private Planner.LiveTrips live() {
+        return range.start() - Live.now() < 7200 ? Live.trips(timetable) : null;
     }
 
     /** Does the next part of the work. Answers whether there is more. */
@@ -48,8 +55,8 @@ final class DaySearch {
             return true;
         }
         // Walking is possible any day, so then there is no need to look further.
-        if (best.trips.isEmpty() && walkingSeconds == Planner.INFINITY && day < lastDay) {
-            day++;
+        if (best.trips.isEmpty() && walkingSeconds == Planner.INFINITY && range.day < lastDay) {
+            range = range.onDay(range.day + 1);
             start();
             return true;
         }
@@ -62,7 +69,7 @@ final class DaySearch {
 
     /** Whether the live times are still those that the results were planned with. */
     boolean isUpToDate() {
-        Planner.LiveTrips live = day == IsraelTime.dayOf(Live.now()) ? Live.trips(timetable) : null;
+        Planner.LiveTrips live = live();
         for (Trip trip : best.trips) {
             if (!Planner.isUpToDate(trip, live)) {
                 return false;
@@ -94,10 +101,9 @@ final class DaySearch {
                 .put("results", results)
                 .put("aim", aim)
                 .put("choices", Json.array())
-                .put("dayName", Names.formatDate(day, IsraelTime.dayOf(now)))
-                .put("from", BestDay.startOf(day));
+                .put("range", describe(best.trips.isEmpty() ? wanted : range));
         if (trips().isEmpty()) {
-            return json.put("message", message()).put("outdated", day > timetable.lastDay());
+            return json.put("message", message(now)).put("outdated", range.day > timetable.lastDay());
         }
         if (aim == Planner.FAST) {
             json.put("usual", "Most times take about " + Names.formatMinutes(best.usualSeconds));
@@ -114,14 +120,36 @@ final class DaySearch {
         return false;
     }
 
-    private String message() {
+    private String message(long now) {
         if (isWalkingAsQuick()) {
             return "Any time. Walking takes " + Names.formatMinutes(walkingSeconds)
                     + (best.trips.isEmpty() ? "." : ", and nothing is quicker.");
         }
-        if (day > timetable.lastDay()) {
+        if (range.day > timetable.lastDay()) {
             return Search.timetableEnds(timetable);
         }
-        return isDayChosen ? "No way there that day." : "No way found in the next days. Try a longer walk in Settings.";
+        if (isAnyDay) {
+            return "No way found in the next days. Try a longer walk in Settings.";
+        }
+        if (range.end() < now) {
+            return "Those times have passed.";
+        }
+        return range.isAnyTime() ? "No way there that day." : "No way there from " + range.hours(now) + ".";
+    }
+
+    /** The day, start and end of a range in the page's words. */
+    static TimeRange rangeOf(Args args) {
+        return new TimeRange(args.number("day", 0), args.number("start", 0), args.number("end", 0));
+    }
+
+    static Json describe(TimeRange range) {
+        long now = Live.now();
+        return Json.object()
+                .put("at", range.start())
+                .put("day", range.day)
+                .put("start", range.from)
+                .put("end", range.to)
+                .put("isAnyTime", range.isAnyTime())
+                .put("name", Names.formatDate(range.day, IsraelTime.dayOf(now)) + ", " + range.hours(now));
     }
 }

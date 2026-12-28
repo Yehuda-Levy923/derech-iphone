@@ -33,7 +33,7 @@ It updates itself, and gets each night's new timetable when you open it.
 ## Features
 
 - Finds the fastest route with any number of changes, leaving now, leaving later or arriving by a time.
-- Finds the best time in the day to leave, or says when waiting a little makes the trip shorter.
+- Finds the best time to leave between two times or in a whole day, and says when waiting a little makes the trip shorter.
 - Says what each route costs, with free changes and discounts counted.
 - One tap switches between the fastest, cheapest and easiest route, the fewest changes, the least walking and the lowest chance of missing a bus.
 - Follows your ride and tells you when to leave, when the bus is coming and when to get off. If you miss a change, it finds a new route.

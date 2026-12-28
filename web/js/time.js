@@ -64,3 +64,29 @@ export function pickTime(title, at, ondone) {
   openSheet(title, h('div.wheels', null, days, hours, minutes), until, warning, confirm);
   turn({ at });
 }
+
+/**
+ * Asks for the times to leave between, or any time that day.
+ *
+ * @param wanted where to start: a time, and the hours or the whole range if there is one
+ */
+export function pickRange(wanted, ondone) {
+  let picked = null;
+  const pick = which => () => { if (picked) closeSheet(() => ondone(picked[which])); };
+  const anyTime = button('', pick('anyTime'));
+  const turn = async change => {
+    picked = await ask('range', change);
+    days.show(picked.days, picked.day);
+    starts.show(picked.starts, picked.start);
+    ends.show(picked.ends, picked.end);
+    anyTime.textContent = picked.anyTimeName;
+  };
+  const days = wheel('Day', pickDay => turn({ pickDay }));
+  const starts = wheel('From', pickFrom => turn({ pickFrom }));
+  const ends = wheel('To', pickTo => turn({ pickTo }));
+  openSheet('Best time to leave',
+    h('div.wheel-names.range', null, ['', 'from', 'to'].map(name => h('div', null, name))),
+    h('div.wheels.range', null, days, starts, ends), h('div', { style: 'height:12px' }),
+    button('Find the best time', pick('range'), true), anyTime);
+  turn(wanted);
+}
