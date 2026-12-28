@@ -26,6 +26,11 @@ final class Search {
     private final Trip[] bestByAim = new Trip[Planner.AIMS];
     // When each was last searched for, or 0.
     private final long[] foundAt = new long[Planner.AIMS];
+    // The one last found, and the one still being worked out.
+    private BestTime bestTime;
+    private BestTime nextBestTime;
+    // The trip that the last one was compared with.
+    private Trip bestTimeFor;
     private List<Tremp.Offer> trempOffers;
 
     /**
@@ -43,7 +48,11 @@ final class Search {
             System.arraycopy(before.bestByAim, 0, bestByAim, 0, bestByAim.length);
             System.arraycopy(before.foundAt, 0, foundAt, 0, foundAt.length);
             fastest = before.fastest;
-            trips = before.aim == aim ? before.trips : trips;
+            if (before.aim == aim) {
+                trips = before.trips;
+                bestTime = before.bestTime;
+                bestTimeFor = before.bestTimeFor;
+            }
         }
     }
 
@@ -67,6 +76,7 @@ final class Search {
 
     /** @param changed whether something other than the time is different now */
     void run(boolean changed) {
+        nextBestTime = null;
         if (aim == Planner.CHEAP) {
             if (!changed && isCheapestRecent()) {
                 return;
@@ -127,6 +137,34 @@ final class Search {
         bestByAim[forAim] = best;
     }
 
+    /**
+     * Works on whether a later departure takes less time. Answers whether to ask again, as it can
+     * take a while.
+     */
+    boolean findBestTime() {
+        if (nextBestTime == null) {
+            if (arriveBy || trips.isEmpty() || trips.get(0).rideCount() == 0 || fastest == null) {
+                bestTime = null;
+                return false;
+            }
+            // The cheapest route isn't looked for with every refresh, and nor is this then.
+            if (bestTime != null && bestTimeFor == trips.get(0) && isTimeCurrent(bestTime)) {
+                return false;
+            }
+            Planner.Options options = Settings.options().withAim(aim);
+            Planner planner =
+                    Planner.withUsualDelays(timetable, options, isNear() ? Live.trips(timetable) : null, when);
+            nextBestTime = new BestTime(timetable, planner, options, trips.get(0), fastest, ends());
+        }
+        if (nextBestTime.step()) {
+            return true;
+        }
+        bestTime = nextBestTime;
+        bestTimeFor = trips.get(0);
+        nextBestTime = null;
+        return false;
+    }
+
     private boolean isCheapestRecent() {
         Trip cheapest = bestByAim[Planner.CHEAP];
         long now = Live.now();
@@ -179,8 +217,9 @@ final class Search {
         long now = Live.now();
         Json results = Json.array();
         for (Trip trip : trips) {
-            results.add(TripViews.result(
-                    timetable, TripViews.open(trip, ends(), name), arriveBy ? when : 0, now));
+            TripViews.Open open = TripViews.open(trip, ends(), name);
+            open.isSoonest = trip == trips.get(0) && trip.rideCount() > 0 && !arriveBy && aim == Planner.FAST;
+            results.add(TripViews.result(timetable, open, arriveBy ? when : 0, now));
         }
         Json json = Json.object().put("results", results).put("aim", aim).put("choices", choices());
         if (trips.isEmpty()) {
@@ -193,7 +232,42 @@ final class Search {
         } else if (daysLeft < 3) {
             json.put("notice", "The timetable runs out on " + Names.formatDate(timetable.lastDay(), -9) + ".");
         }
-        return json.put("problem", isNear() ? Live.problem : null).put("comparison", comparison()).put("tremps", tremps(now));
+        return json.put("problem", isNear() ? Live.problem : null).put("comparison", comparison())
+                .put("bestTime", bestTime(now))
+                .put("tremps", tremps(now));
+    }
+
+    private boolean isTimeCurrent(BestTime found) {
+        return !isNear() || Planner.isUpToDate(found.trip, Live.trips(timetable));
+    }
+
+    /** Whether a later departure takes less time, or null if it isn't known yet. */
+    private Json bestTime(long now) {
+        if (bestTime == null
+                || !bestTime.first.sameRides(trips.get(0))
+                || !isTimeCurrent(bestTime)) {
+            return null;
+        }
+        Json json = Json.object();
+        Trip best = bestTime.trip;
+        if (best == bestTime.first) {
+            return bestTime.until <= now
+                    ? json
+                    : json.put("none", "No better time to leave before " + IsraelTime.formatTime(bestTime.until));
+        }
+        long minutesShorter = Math.round(bestTime.first.seconds() / 60.0) - Math.round(best.seconds() / 60.0);
+        if (best.departure() < now || minutesShorter <= 0) {
+            return json;
+        }
+        int day = IsraelTime.dayOf(best.departure());
+        int today = IsraelTime.dayOf(now);
+        String dayName = day == today ? "" : Names.formatDate(day, today).replace("Tomorrow", "tomorrow") + " ";
+        return json.put("trip", TripViews.open(best, ends(), name).id)
+                .put("title", "Best time to leave: " + dayName + IsraelTime.formatTime(best.departure()))
+                .put(
+                        "text",
+                        Names.formatMinutes(minutesShorter * 60) + " shorter, arrive "
+                                + IsraelTime.formatTime(best.arrival()));
     }
 
     private String noResults() {

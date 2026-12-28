@@ -16,6 +16,8 @@ final class TripViews {
         // Latitude and longitude of the start, then of the destination.
         double[] ends;
         String name;
+        // No other way arrives sooner.
+        boolean isSoonest;
         // The best way on after missing each leg, and the time it was worked out for.
         Trip[] alternatives;
         long[] alternativesFor;
@@ -266,7 +268,7 @@ final class TripViews {
         } else if (IsraelTime.dayOf(leave) != IsraelTime.dayOf(now)) {
             json.put("leave", Names.formatDate(IsraelTime.dayOf(leave), IsraelTime.dayOf(now)));
         }
-        if (in > 300 && in < 7200 && trip.rideCount() > 0 && !trip.fewerRides) {
+        if (in > 300 && in < 7200 && open.isSoonest) {
             json.put("stay", "Leaving sooner won't get you there earlier.");
         }
         putState(json, timetable, trip, times, now);

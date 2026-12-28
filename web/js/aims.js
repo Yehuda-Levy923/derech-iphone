@@ -1,8 +1,8 @@
 // The kinds of route to choose from, by the route search's numbers and in the order they show.
 import * as store from './store.js';
 
-const FASTEST = 0;
-const CHEAPEST = 5;
+export const FASTEST = 0;
+export const CHEAPEST = 5;
 const PRICES_HIDDEN = 4;
 
 const AIMS = [

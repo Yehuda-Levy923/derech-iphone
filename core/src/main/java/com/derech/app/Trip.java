@@ -42,6 +42,18 @@ final class Trip {
         }
     }
 
+    /** A copy whose risks can be assessed separately. */
+    Trip copy() {
+        Trip copy = new Trip();
+        copy.legs.addAll(legs);
+        copy.startStop = startStop;
+        copy.startTime = startTime;
+        copy.fewerRides = fewerRides;
+        copy.midway = midway;
+        copy.aim = aim;
+        return copy;
+    }
+
     /** A ride that could be missed, and what happens then. */
     static final class Risk {
         int legIndex;
@@ -63,12 +75,27 @@ final class Trip {
         return 1 - allMade;
     }
 
+    /** How much later than planned missed transfers would make the arrival, on average. */
+    double expectedMissDelay() {
+        double seconds = 0;
+        for (Risk risk : risks) {
+            if (!risk.firstBus) {
+                seconds += risk.chance * risk.delayIfMissed;
+            }
+        }
+        return seconds;
+    }
+
     long departure() {
         return legs.get(0).from;
     }
 
     long arrival() {
         return legs.get(legs.size() - 1).to;
+    }
+
+    long seconds() {
+        return arrival() - departure();
     }
 
     int rideCount() {

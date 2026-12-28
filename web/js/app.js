@@ -6,7 +6,7 @@ import * as route from './route.js';
 import * as browse from './browse.js';
 import * as maps from './maps.js';
 
-export const version = '1.2.1';
+export const version = '1.3';
 
 const TABS = [['Route', route], ['Lines & stops', browse], ['Map', maps]];
 const CHECK_EVERY = 3600;

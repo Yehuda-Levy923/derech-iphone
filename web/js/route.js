@@ -11,7 +11,7 @@ import { openAboard, openLift, openTremp } from './road.js';
 import { openNextBus, openNextTimes } from './nextbus.js';
 import { openSettings, openTimetable } from './settings.js';
 import { RELAY } from './config.js';
-import { offered, aimOf, usualAim, searchOrder } from './aims.js';
+import { offered, aimOf, usualAim, searchOrder, FASTEST, CHEAPEST } from './aims.js';
 
 const LEAVE_NOW = 0;
 const LEAVE_AT = 1;
@@ -262,10 +262,13 @@ const searchAgain = (current, before, walks = false) => current() ? ask('searchA
 
 /** Works out every kind of route, and shows each as it is found. */
 async function finish(used, current, show) {
+  // For the fastest kind this is quick. The others can take longer, so their arrival times come first.
+  const last = used === FASTEST ? FASTEST : searchOrder(used).findLast(id => id !== CHEAPEST);
   for (const id of searchOrder(used)) {
     if (!current()) return;
     await ask('compare', { aim: id });
     if (current()) await show(false);
+    if (id === last) await findBestTime(current, show);
   }
   for (let more = true; more && current();) {
     ({ more } = await ask('addCheapest'));
@@ -275,6 +278,13 @@ async function finish(used, current, show) {
     await ask('findTremps');
     if (current()) await show(true);
   }
+}
+
+/** Works out whether leaving later is better, a step at a time so that a new search doesn't have to wait. */
+async function findBestTime(current, show) {
+  if (mode === ARRIVE_BY) return;
+  for (let more = true; more && current();) ({ more } = await ask('bestTime'));
+  if (current()) await show(false);
 }
 
 /** Shows what is already known for another kind of route, and then looks further. */
@@ -365,16 +375,28 @@ function warnings(trip) {
 }
 
 function topResult(trip) {
-  return h('button.result', { onclick: () => openTrip(trip.id) },
+  const best = results.bestTime;
+  const upper = [
     results.comparison && h('div.muted', { style: 'font-size:15px;margin-bottom:6px' }, results.comparison),
     h('div.row', { style: 'align-items:flex-end' }, h('div.length.grow', null, trip.duration),
       h('div.end', null, h('div.small.muted', null, 'arrive'), h('div.arrive', null, trip.arrive))),
     h('div.row', { style: 'align-items:flex-end' }, h('div.grow', null, chips(trip.chips)),
       trip.fare && h('div.price', { style: 'font-size:22px' }, trip.fare.text)),
     h('div.leave', { class: trip.urgent ? 'bad' : '' }, trip.leave),
+  ];
+  const lower = [
     trip.first && h('div.row.top', { style: 'margin-top:3px' },
       h('div.grow', null, trip.first.text, stop(trip.first.stop, true)), mark(trip.first.live, true)),
-    warnings(trip));
+    warnings(trip),
+  ];
+  const show = { onclick: () => openTrip(trip.id) };
+  if (best?.trip) {
+    return h('div.result', null, h('button', show, upper),
+      h('button.better', { onclick: () => openTrip(best.trip) }, h('div.bold.accent', { style: 'font-size:18px' }, best.title), h('div', null, best.text)),
+      h('button', show, lower));
+  }
+  const line = best ? best.none : busy && trip.rides > 0 && mode !== ARRIVE_BY && 'Best time to leave: …';
+  return h('button.result', show, upper, line && h('div.muted', { style: 'font-size:15px;margin:2px 0 4px' }, line), lower);
 }
 
 function otherResult(trip) {

@@ -140,6 +140,8 @@ button.block { width: calc(100% - 32px); }
 .result .chips { margin-top: 10px; font-size: 20px; }
 .result .leave { margin-top: 12px; font-size: 22px; font-weight: 700; color: var(--accent); }
 .result .leave.bad { color: var(--bad); }
+.result > button { display: block; width: 100%; }
+.result > .better { margin: 8px 0; padding: 9px 12px 10px; background: var(--bg); font-size: 15px; }
 .price { font-weight: 700; white-space: nowrap; }
 
 .leg { display: grid; grid-template-columns: 70px 1fr; padding: 0 16px; }

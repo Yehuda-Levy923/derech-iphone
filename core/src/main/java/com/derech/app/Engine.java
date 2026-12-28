@@ -197,6 +197,8 @@ public final class Engine {
                 return searchState();
             case "addCheapest":
                 return Json.object().put("more", search.addCheapest());
+            case "bestTime":
+                return Json.object().put("more", search.findBestTime());
             case "compare":
                 search.compare(args.number("aim", 0));
                 return null;
