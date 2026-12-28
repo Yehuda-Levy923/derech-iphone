@@ -18,9 +18,13 @@ public class BestAcrossDaysTest {
     }
 
     private static BestAcrossDays find(Timetable timetable) {
+        return find(timetable, SUNDAY_TO_TUESDAY);
+    }
+
+    private static BestAcrossDays find(Timetable timetable, int... days) {
         Planner.Options options = new Planner.Options();
         Planner planner = new Planner(timetable, options, null, IsraelTime.midnight(TestFeed.SUNDAY) + 43200);
-        TimeRange range = TimeRange.anyTime(SUNDAY_TO_TUESDAY);
+        TimeRange range = TimeRange.anyTime(days);
         BestAcrossDays best = new BestAcrossDays(timetable, planner, options, ENDS, range);
         while (best.step()) {}
         return best;
@@ -82,5 +86,36 @@ public class BestAcrossDaysTest {
                         .build())
                 .choices
                 .isEmpty());
+    }
+
+    @Test
+    public void countsTheRiskAtOtherTimesToo() throws IOException {
+        // On Sunday at noon there is a quick way with a tight change, and no other bus from there if it's missed.
+        Timetable timetable = stops().line("first", "sunday", new int[] {1, 2}, 10, "12:00")
+                .line("second", "sunday", new int[] {2, 3}, 12, "12:13")
+                .line("slow", "daily", new int[] {1, 3}, 60, "12:20")
+                .line("quick", "daily", new int[] {1, 3}, 35, "16:00")
+                .build();
+
+        BestAcrossDays best = find(timetable, TestFeed.SUNDAY, TestFeed.SUNDAY + 1);
+
+        assertEquals("16:00", timeOf(best.choices.get(0)));
+        assertEquals("12:20", timeOf(best.choices.get(1)));
+    }
+
+    @Test
+    public void looksPastTimesThatTurnedOutRisky() throws IOException {
+        // Two tight changes look best at first. If the one at noon is missed it's an hour later, at 13:00 much more.
+        Timetable timetable = stops().line("first", "daily", new int[] {1, 2}, 10, "12:00", "13:00")
+                .line("second", "daily", new int[] {2, 3}, 11, "12:12")
+                .line("second", "daily", new int[] {2, 3}, 12, "13:12")
+                .line("good", "daily", new int[] {1, 3}, 28, "14:00")
+                .line("best", "daily", new int[] {1, 3}, 26, "16:00")
+                .build();
+
+        BestAcrossDays best = find(timetable, TestFeed.SUNDAY, TestFeed.SUNDAY + 1);
+
+        assertEquals("16:00", timeOf(best.choices.get(0)));
+        assertEquals("14:00", timeOf(best.choices.get(1)));
     }
 }

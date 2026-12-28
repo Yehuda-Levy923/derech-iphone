@@ -389,8 +389,10 @@ final class BestAcrossDays {
         private Total lowest;
         private boolean isAssessing;
 
-        Contest(List<Total> sorted) {
-            this.sorted = sorted;
+        Contest(List<Total> totals) {
+            sorted = new ArrayList<>(totals);
+            // Some may have been compared before, which changes their score.
+            Collections.sort(sorted, BestAcrossDays::compare);
         }
 
         /** Answers whether there is more to do. */
