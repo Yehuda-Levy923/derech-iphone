@@ -1,6 +1,7 @@
 // One trip, step by step.
 import { h, replace, stop, badge, button, icon, page, open, section, share } from './ui.js';
 import { ask, askLive } from './core.js';
+import { still } from './motion.js';
 import * as location from './location.js';
 import { TileMap, drawAnswer, allPoints } from './map.js';
 import { openStop, openRun } from './browse.js';
@@ -28,7 +29,10 @@ export function openTrip(id) {
     // What happens after missing a bus takes a search of its own for each.
     for (let i = 0; i < 6 && view.element.isConnected; i++) {
       const { changed } = await ask('ifMissed', { trip: id, leg: i });
-      if (changed && view.element.isConnected) draw(await ask('trip', { trip: id }));
+      if (!changed) continue;
+      const answer = await ask('trip', { trip: id });
+      await still();
+      if (view.element.isConnected) draw(answer);
     }
   }
 

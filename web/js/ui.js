@@ -196,6 +196,11 @@ export function openSheet(title, ...content) {
   root.append(sheet);
 }
 
+/** Long searches wait for this, or the wheels would lag behind the finger. */
+export async function sheetClosed() {
+  while (sheet) await new Promise(done => setTimeout(done, 100));
+}
+
 export function closeSheet(then) {
   if (!sheet) return then?.();
   popping = then || null;

@@ -12,7 +12,9 @@ public final class Engine {
     private static Timetable timetable;
     private static Lines lines;
     private static Search search;
-    private static RangeSearch rangeSearch;
+    private static BestTimeSearch bestTimeSearch;
+    // The one whose results are on the page. The next may still be working.
+    private static BestTimeSearch shownBestTime;
     private static TimeChoice timeChoice;
     private static RangeChoice rangeChoice;
 
@@ -65,7 +67,8 @@ public final class Engine {
         lines = new Lines(loaded);
         timetable = loaded;
         search = null;
-        rangeSearch = null;
+        bestTimeSearch = null;
+        shownBestTime = null;
         TripViews.clear();
         Live.reset();
     }
@@ -205,14 +208,26 @@ public final class Engine {
             case "bestTime":
                 return Json.object().put("more", search.findBestTime());
             case "bestDeparture":
-                rangeSearch = new RangeSearch(timetable, args);
+                TimeRange wanted = RangeSearch.rangeOf(args);
+                if (wanted.isSeveralDays()) {
+                    wanted = wanted.inComingWeek(Live.now(), timetable.lastDay());
+                }
+                bestTimeSearch = wanted.isSeveralDays()
+                        ? new AcrossDaysSearch(timetable, args, wanted)
+                        : new RangeSearch(timetable, args, wanted);
                 return null;
             case "moreDepartures":
-                return Json.object().put("more", rangeSearch.step()).put("percent", (int) (100 * rangeSearch.progress()));
+                return Json.object()
+                        .put("more", bestTimeSearch.step())
+                        .put("percent", (int) (100 * bestTimeSearch.progress()))
+                        .put("text", bestTimeSearch.progressText());
             case "rangeResults":
-                return rangeSearch.view().put("walks", walks(rangeSearch.unknownWalks()));
+                shownBestTime = bestTimeSearch;
+                return shownBestTime.view(args.number("shown", -1)).put("walks", walks(shownBestTime.unknownWalks()));
+            case "otherTime":
+                return shownBestTime.view(args.number("shown", -1));
             case "isRangeCurrent":
-                return Json.object().put("current", rangeSearch.isUpToDate());
+                return Json.object().put("current", bestTimeSearch.isUpToDate());
             case "compare":
                 search.compare(args.number("aim", 0));
                 return null;
@@ -267,11 +282,16 @@ public final class Engine {
         if (args.has("at")) {
             long at = Math.max(now, args.time("at"));
             int second = IsraelTime.secondOfDay(at);
-            TimeRange wanted = args.has("end")
-                    ? RangeSearch.rangeOf(args)
-                    : new TimeRange(0, second, second + 4 * 3600);
-            rangeChoice = new RangeChoice(
-                    now, timetable.lastDay(), args.has("day") ? wanted : wanted.onDay(IsraelTime.dayOf(at)));
+            TimeRange wanted = RangeSearch.rangeOf(args);
+            int[] days = args.has("days") ? wanted.days : new int[] {IsraelTime.dayOf(at)};
+            wanted = args.has("end")
+                    ? new TimeRange(days, wanted.from, wanted.to)
+                    : new TimeRange(days, second, second + 4 * 3600);
+            rangeChoice = new RangeChoice(now, timetable.lastDay(), wanted, args.number("weekdays", 0));
+        } else if (args.has("isSeveralDays")) {
+            rangeChoice.selectSeveralDays(args.is("isSeveralDays"));
+        } else if (args.has("togglePicked")) {
+            rangeChoice.togglePicked(args.number("togglePicked", 0));
         } else if (args.has("pickDay")) {
             rangeChoice.selectDay(args.number("pickDay", 0));
         } else if (args.has("pickFrom")) {
@@ -279,10 +299,19 @@ public final class Engine {
         } else {
             rangeChoice.to = args.number("pickTo", 0);
         }
-        int day = rangeChoice.days[rangeChoice.day];
         String[] dayNames = rangeChoice.dayNames();
         String dayName = dayNames[rangeChoice.day];
+        Json week = Json.array();
+        for (int i = 0; i < rangeChoice.week.length; i++) {
+            int day = rangeChoice.week[i];
+            week.add(Json.object()
+                    .put("name", Names.shortDayName(IsraelTime.weekday(day)))
+                    .put("date", IsraelTime.yearMonthDay(day)[2])
+                    .put("isPicked", rangeChoice.isPicked[i]));
+        }
         return Json.object()
+                .put("isSeveralDays", rangeChoice.isSeveralDays)
+                .put("week", week)
                 .put("days", texts(dayNames))
                 .put("day", rangeChoice.day)
                 .put("starts", texts(rangeChoice.startNames()))
@@ -290,10 +319,12 @@ public final class Engine {
                 .put("ends", texts(rangeChoice.endNames()))
                 .put("end", rangeChoice.to)
                 .put("range", RangeSearch.describe(rangeChoice.selected()))
-                .put("anyTime", RangeSearch.describe(TimeRange.anyTime(day)))
-                .put("anyTimeName", "Any time " + (rangeChoice.day < 2 ? dayName.toLowerCase() : dayName));
+                .put("anyTime", RangeSearch.describe(TimeRange.anyTime(rangeChoice.selectedDays())))
+                .put("anyTimeName", "Any time "
+                        + (rangeChoice.isSeveralDays
+                                ? "on those days"
+                                : rangeChoice.day < 2 ? dayName.toLowerCase() : dayName));
     }
-
 
     /** Two stops whose walking path isn't known yet, with their places. */
     private static Json walk(int[] stops) {

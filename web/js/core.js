@@ -1,5 +1,6 @@
 // Questions to the route search, which runs in a worker.
 import { get, forEngine } from './store.js';
+import { still } from './motion.js';
 
 const worker = new Worker(new URL('../engine/worker.js', import.meta.url), { type: 'module' });
 const waiting = new Map();
@@ -52,6 +53,7 @@ export const freshWalks = pairs => get('footpaths') && pairs?.length ? run('walk
 export async function askLive(question, args, render, current = () => true) {
   const show = async () => {
     const answer = await ask(question, args());
+    await still();
     if (current()) render(answer);
   };
   await show();

@@ -3,8 +3,8 @@ package com.derech.app;
 import java.util.ArrayList;
 import java.util.List;
 
-/** The search for the best time to leave in a range, and its results. */
-final class RangeSearch {
+/** The search for the best time to leave on one day, and its results. */
+final class RangeSearch implements BestTimeSearch {
     // How many days to try if nothing leaves on the first.
     private static final int DAYS = 7;
 
@@ -21,20 +21,23 @@ final class RangeSearch {
     private int walkingSeconds = Planner.INFINITY;
     private BestDeparture best;
 
-    RangeSearch(Timetable timetable, Args args) {
+    RangeSearch(Timetable timetable, Args args, TimeRange asked) {
         this.timetable = timetable;
-        double[] from = args.point("from");
-        double[] to = args.point("to");
-        ends = new double[] {from[0], from[1], to[0], to[1]};
+        ends = endsOf(args);
         name = args.text("name");
         aim = Settings.usable(args.number("aim", Settings.aim));
         int today = IsraelTime.dayOf(Live.now());
-        TimeRange asked = rangeOf(args);
         isAnyDay = asked.isAnyTime() && asked.day <= today;
         wanted = isAnyDay ? TimeRange.anyTime(today) : asked;
         range = wanted;
         lastDay = isAnyDay ? Math.min(today + DAYS - 1, timetable.lastDay()) : range.day;
         start();
+    }
+
+    static double[] endsOf(Args args) {
+        double[] from = args.point("from");
+        double[] to = args.point("to");
+        return new double[] {from[0], from[1], to[0], to[1]};
     }
 
     private void start() {
@@ -49,8 +52,8 @@ final class RangeSearch {
         return range.start() - Live.now() < 7200 ? Live.trips(timetable) : null;
     }
 
-    /** Does the next part of the work. Answers whether there is more. */
-    boolean step() {
+    @Override
+    public boolean step() {
         if (best.step()) {
             return true;
         }
@@ -63,12 +66,13 @@ final class RangeSearch {
         return false;
     }
 
-    double progress() {
+    @Override
+    public double progress() {
         return best.progress();
     }
 
-    /** Whether the live times are still those that the results were planned with. */
-    boolean isUpToDate() {
+    @Override
+    public boolean isUpToDate() {
         Planner.LiveTrips live = live();
         for (Trip trip : best.trips) {
             if (!Planner.isUpToDate(trip, live)) {
@@ -78,12 +82,18 @@ final class RangeSearch {
         return true;
     }
 
+    @Override
+    public String progressText() {
+        return "Comparing every departure…";
+    }
+
     private boolean isWalkingAsQuick() {
         return walkingSeconds < Planner.INFINITY
                 && (best.trips.isEmpty() || walkingSeconds <= best.trips.get(0).seconds());
     }
 
-    List<int[]> unknownWalks() {
+    @Override
+    public List<int[]> unknownWalks() {
         return Footpaths.unknownWalks(timetable, trips().subList(0, Math.min(4, trips().size())), 6);
     }
 
@@ -91,7 +101,8 @@ final class RangeSearch {
         return isWalkingAsQuick() ? new ArrayList<>() : best.trips;
     }
 
-    Json view() {
+    @Override
+    public Json view(int shown) {
         long now = Live.now();
         Json results = Json.array();
         for (Trip trip : trips()) {
@@ -122,8 +133,7 @@ final class RangeSearch {
 
     private String message(long now) {
         if (isWalkingAsQuick()) {
-            return "Any time. Walking takes " + Names.formatMinutes(walkingSeconds)
-                    + (best.trips.isEmpty() ? "." : ", and nothing is quicker.");
+            return insteadWalk(walkingSeconds, best.trips.isEmpty());
         }
         if (range.day > timetable.lastDay()) {
             return Search.timetableEnds(timetable);
@@ -137,19 +147,39 @@ final class RangeSearch {
         return range.isAnyTime() ? "No way there that day." : "No way there from " + range.hours(now) + ".";
     }
 
-    /** The day, start and end of a range in the page's words. */
+    static String insteadWalk(int seconds, boolean isOnlyWay) {
+        return "Any time. Walking takes "
+                + Names.formatMinutes(seconds)
+                + (isOnlyWay ? "." : ", and nothing is quicker.");
+    }
+
+    /** The days, start and end of a range in the page's words. */
     static TimeRange rangeOf(Args args) {
-        return new TimeRange(args.number("day", 0), args.number("start", 0), args.number("end", 0));
+        List<Integer> given = args.numbers("days");
+        int[] days = new int[Math.max(1, given.size())];
+        for (int i = 0; i < given.size(); i++) {
+            days[i] = given.get(i);
+        }
+        return new TimeRange(days, args.number("start", 0), args.number("end", 0));
     }
 
     static Json describe(TimeRange range) {
         long now = Live.now();
+        String days = range.isSeveralDays()
+                ? TripViews.capitalize(Names.formatWeekdays(range.days))
+                : Names.formatDate(range.day, IsraelTime.dayOf(now));
+        int weekdays = 0;
+        for (int day : range.days) {
+            weekdays |= 1 << IsraelTime.weekday(day);
+        }
         return Json.object()
                 .put("at", range.start())
-                .put("day", range.day)
+                .put("days", range.days)
+                .put("weekdays", weekdays)
+                .put("isSeveralDays", range.isSeveralDays())
                 .put("start", range.from)
                 .put("end", range.to)
                 .put("isAnyTime", range.isAnyTime())
-                .put("name", Names.formatDate(range.day, IsraelTime.dayOf(now)) + ", " + range.hours(now));
+                .put("name", days + ", " + range.hours(now));
     }
 }

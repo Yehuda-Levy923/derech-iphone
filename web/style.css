@@ -188,7 +188,10 @@ button.block { width: calc(100% - 32px); }
 .option { display: flex; gap: 12px; align-items: center; width: 100%; min-height: 54px; padding: 8px 16px; }
 .option::before { content: ""; width: 14px; height: 14px; border: 2px solid var(--muted); flex: none; }
 .option.on::before { background: var(--accent); border-color: var(--accent); }
-.wheel-names { display: flex; margin: 0 16px; text-align: center; font-size: 14px; color: var(--muted); }
+.week { display: flex; gap: 2px; margin: 2px 16px 0; }
+.week button { flex: 1; min-height: 52px; padding: 6px 0; text-align: center; font-size: 15px; line-height: 1.25; background: var(--surface); }
+.week button.on { background: var(--accent); color: var(--on-accent); }
+.wheel-names { display: flex; margin: 10px 16px 0; text-align: center; font-size: 14px; color: var(--muted); }
 .wheel-names div { flex: 1; }
 .wheels { position: relative; display: flex; height: 230px; margin: 0 16px; overflow: hidden; }
 .wheels::before { content: ""; position: absolute; left: 0; right: 0; top: 92px; height: 46px; background: var(--surface); }

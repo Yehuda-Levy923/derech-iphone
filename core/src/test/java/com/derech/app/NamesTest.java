@@ -24,4 +24,17 @@ public class NamesTest {
     public void importedNamesAreTidied() {
         assertEquals("בי\"ס בר לב", GtfsImporter.clean(" בי''ס  בר לב "));
     }
+
+    @Test
+    public void namesWeekdays() {
+        int sunday = TestFeed.SUNDAY;
+        assertEquals(
+                "Sun to Thu",
+                Names.formatWeekdays(new int[] {sunday + 2, sunday + 3, sunday + 4, sunday + 7, sunday + 8}));
+        assertEquals("Mon, Tue", Names.formatWeekdays(new int[] {sunday + 1, sunday + 2}));
+        assertEquals(
+                "Sun, Tue to Thu, Sat",
+                Names.formatWeekdays(new int[] {sunday, sunday + 2, sunday + 3, sunday + 4, sunday + 6}));
+        assertEquals("every day", Names.formatWeekdays(new int[] {1, 2, 3, 4, 5, 6, 7}));
+    }
 }

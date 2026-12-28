@@ -1739,6 +1739,15 @@ final class Planner {
         return helper;
     }
 
+    /** A planner like this one for another day, by the timetable alone, which stops when this one is cancelled. */
+    Planner forDay(int day) {
+        Planner other = new Planner(timetable, options, null, IsraelTime.midnight(day) + 43200);
+        other.parent = parent == null ? this : parent;
+        other.usualDelays = usualDelays;
+        other.currentTime = currentTime;
+        return other;
+    }
+
     /** Finds successive departures. Independent parts run in parallel. */
     private void planDepartures(
             List<Trip> trips, int x1, int y1, int x2, int y2, int time, int wanted, ResultListener listener) {

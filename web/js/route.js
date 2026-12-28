@@ -1,10 +1,11 @@
 // The first screen, and the results of a search.
-import { h, replace, stop, chips, mark, button, icon, segments, choose } from './ui.js';
+import { h, replace, stop, chips, mark, button, icon, segments, choose, sheetClosed } from './ui.js';
 import { ask, askLive, now, freshPositions, freshWalks, useSettings } from './core.js';
 import * as store from './store.js';
 import * as location from './location.js';
 import { placeFinder, choosePlace, placeName, pointOf, HERE, boardRow } from './places.js';
 import { pickTime, pickRange } from './time.js';
+import { whenStill } from './motion.js';
 import { openTrip } from './trip.js';
 import { startRide, rideNow, resumeRide } from './ride.js';
 import { openAboard, openLift, openTremp } from './road.js';
@@ -25,7 +26,8 @@ let from = HERE;
 let to = null;
 let mode = LEAVE_NOW;
 let chosen = null; // the time picked: { at, name }
-let range = null; // when to look for the best time: { day, start, end, isAnyTime, name }
+let range = null; // when to look for the best time: { at, days, start, end, isAnyTime, isSeveralDays, weekdays, name }
+let shownTime = null; // the one shown in full, if it isn't the best over several days
 let before = LEAVE_NOW; // the mode to go back to from the best time
 let aim = null; // picked for this search only
 let asked = null; // the last question to the route search
@@ -173,13 +175,14 @@ function renderSearch() {
           to.code && `stop ${to.code}, `, 'from ', h('bdi', null, placeName(from)))),
       icon('⇅', 'Swap', () => { [from, to] = [to, from]; again(); })),
     resultsList);
-  renderResults();
+  drawPage();
 }
 
 function again() {
   results = null;
   asked = null;
   aimRow = null;
+  shownTime = null;
   message = '';
   renderSearch();
   search(true);
@@ -204,10 +207,10 @@ function setMode(next) {
 /** Asks for the times to leave between, starting with the last ones or the next four hours. */
 function chooseRange() {
   const at = mode === LEAVE_NOW ? now() : mode === BEST_TIME ? range.at : chosen.at;
-  const { day, start, end } = range || {};
-  const wanted = mode === BEST_TIME && !range.isAnyTime ? { day, start, end } : store.get('bestHours') || {};
-  pickRange({ at, ...wanted }, picked => {
+  const { start, end } = mode === BEST_TIME && !range.isAnyTime ? range : store.get('bestHours') || {};
+  pickRange({ at, start, end, ...mode === BEST_TIME && { days: range.days }, weekdays: store.get('bestDays') }, picked => {
     if (!picked.isAnyTime) store.set('bestHours', { start: Math.floor(picked.start / HALF_HOUR) * HALF_HOUR, end: picked.end });
+    if (picked.isSeveralDays) store.set('bestDays', picked.weekdays);
     if (mode !== BEST_TIME) before = mode;
     mode = BEST_TIME;
     range = picked;
@@ -305,14 +308,21 @@ async function searchRange(start, goal, current) {
   searchedWith = searchSettings();
   const find = async () => {
     progress.firstChild.style.width = 0;
-    await ask('bestDeparture', { from: start, to: goal, name: to.here ? 'where you are' : to.name, aim: chosenAim().id, day: range.day, start: range.start, end: range.end });
+    await ask('bestDeparture', { from: start, to: goal, name: to.here ? 'where you are' : to.name, aim: chosenAim().id, days: range.days, start: range.start, end: range.end });
     for (let more = true; more && current();) {
-      let percent;
-      ({ more, percent } = await ask('moreDepartures'));
-      if (current() && !results) progress.firstChild.style.width = `${percent}%`;
+      let percent, text;
+      await sheetClosed();
+      if (!current()) break;
+      ({ more, percent, text } = await ask('moreDepartures'));
+      if (!current() || results) continue;
+      progress.firstChild.style.width = `${percent}%`;
+      if (message !== text) {
+        message = text;
+        renderResults();
+      }
     }
     if (!current()) return null;
-    const answer = await ask('rangeResults');
+    const answer = await ask('rangeResults', { shown: shownTime });
     if (!current()) return null;
     results = answer;
     ({ range } = answer);
@@ -341,6 +351,11 @@ async function searchRange(start, goal, current) {
 
 /** Searches again once the best time has passed or live times have changed. */
 async function checkBestTime() {
+  if (range.isSeveralDays) {
+    // Goes by the timetable alone, so nothing changes until the first of the days.
+    if (results && range.at <= now()) again();
+    return;
+  }
   const trips = results?.results || [];
   if (!trips.length) return;
   if (trips[0].departure < now()) {
@@ -362,12 +377,15 @@ async function finish(used, current, show) {
   // For the fastest kind this is quick. The others can take longer, so their arrival times come first.
   const last = used === FASTEST ? FASTEST : searchOrder(used).findLast(id => id !== CHEAPEST);
   for (const id of searchOrder(used)) {
+    await sheetClosed();
     if (!current()) return;
     await ask('compare', { aim: id });
     if (current()) await show(false);
     if (id === last) await findBestTime(current, show);
   }
   for (let more = true; more && current();) {
+    await sheetClosed();
+    if (!current()) return;
     ({ more } = await ask('addCheapest'));
     if (current()) await show(!more);
   }
@@ -380,7 +398,10 @@ async function finish(used, current, show) {
 /** Works out whether leaving later is better, a step at a time so that a new search doesn't have to wait. */
 async function findBestTime(current, show) {
   if (mode === ARRIVE_BY) return;
-  for (let more = true; more && current();) ({ more } = await ask('bestTime'));
+  for (let more = true; more && current();) {
+    await sheetClosed();
+    if (current()) ({ more } = await ask('bestTime'));
+  }
   if (current()) await show(false);
 }
 
@@ -400,7 +421,21 @@ async function changeAim(next) {
   search(false);
 }
 
-function renderResults() {
+/** Shows another of the best times over several days in full. */
+async function showTime(second) {
+  const mine = turn;
+  shownTime = second;
+  const answer = await ask('otherTime', { shown: second });
+  if (mine !== turn || !to) return;
+  results = answer;
+  resultsList.scrollTop = 0;
+  drawPage();
+}
+
+/** Answers come in while someone may be scrolling. */
+const renderResults = whenStill(drawPage);
+
+function drawPage() {
   if (!to || !resultsList) return;
   const scroll = resultsList.scrollTop;
   const aimScroll = aimRow ? aimRow.scrollLeft : -1;
@@ -436,8 +471,7 @@ function drawAims() {
   const kinds = offered().map(({ id, name }) => isBest
     ? chip(name, null, false, () => leaveBestTime(id))
     : chip(name, results?.choices.find(choice => choice.aim === id)?.result || '…', id === chosen.id, () => { if (id !== chosen.id) changeAim(id); }));
-  // Second, so that it's in view without scrolling.
-  kinds.splice(1, 0, chip('Best time', !isBest && 'pick times', isBest, chooseRange));
+  kinds.push(chip('Best time', !isBest && 'pick times', isBest, chooseRange));
   aimRow = h('div.aims', null, kinds);
   if (isBest) {
     return [aimRow, h('div.ranges', null, button([range.name, '  ▾'], chooseRange), button([chosen.name, '  ▾'], chooseKind))];
@@ -451,6 +485,7 @@ function drawAims() {
 }
 
 function drawResults() {
+  if (results.acrossDays) return drawAcrossDays(results.acrossDays);
   const [best, ...others] = results.results;
   if (!best) return null;
   return [
@@ -477,6 +512,35 @@ function drawResults() {
       from, to, ends, arriveBy: mode === ARRIVE_BY,
       when: mode === LEAVE_NOW ? null : mode === BEST_TIME ? await ask('time', { at: Math.max(now(), range.at) }) : chosen,
     })),
+  ];
+}
+
+/** The best time over several days: the time to leave, how it does on each day, and other times. */
+function drawAcrossDays({ leaveAt, arrive, average, price, usual, missed, days, others }) {
+  const warn = text => text && h('div.warn', { style: 'margin-top:4px;font-size:15px' }, text);
+  return [
+    results.notice && [h('div.pad.medium.warn', { style: 'padding-bottom:0' }, results.notice), timetableButton()],
+    h('div.result', null,
+      h('div.row', { style: 'align-items:flex-end' },
+        h('div', { style: 'flex:none' }, h('div.small.muted', null, 'leave'), h('div.leaving', null, leaveAt)),
+        h('div.grow.end', null, h('div.small.muted', null, 'arrive'), h('div.arrive', { style: 'font-size:20px' }, arrive.replace(/ (?=[AP]M)/g, '\u00a0')))),
+      h('div.row', { style: 'align-items:flex-end' }, h('div.leave.grow', null, average), price && h('div.price', { style: 'font-size:22px' }, price)),
+      usual && h('div.muted', { style: 'font-size:15px;margin-top:2px' }, usual),
+      warn(missed)),
+    h('div.section', null, 'On each day'),
+    h('div.divided', null, days.map(day => h(day.id ? 'button.item' : 'div.item', { onclick: day.id && (() => openTrip(day.id)) },
+      h('div.row', { style: 'font-size:18px' }, h('div.grow.medium', null, day.name),
+        day.arrive && h('div', null, h('span.small.muted', null, 'arrive '), h('span.medium', null, day.arrive))),
+      day.chips && h('div.row', { style: 'margin-top:6px;font-size:16px' }, h('div.grow', null, chips(day.chips)),
+        h('div.medium.accent', { style: 'font-size:15px' }, day.duration)),
+      warn(day.risk || day.problem),
+      day.better && h('div.muted', { style: 'margin-top:4px;font-size:15px' }, day.better)))),
+    others.length > 0 && h('div.section', null, 'At other times'),
+    h('div.divided', null, others.map(other => h('button.item', { onclick: () => showTime(other.second) },
+      h('div.row', null, h('div.bold.grow', { style: 'font-size:20px' }, other.leaveAt),
+        h('div', { style: 'font-size:18px' }, h('span.small.muted', null, 'arrive '), h('span.medium', null, other.arrive))),
+      h('div.medium.accent', { style: 'margin-top:3px;font-size:15px' }, other.isBest && 'Best time, ', other.average),
+      warn(other.missed), warn(other.isRisky && 'Easy to miss a bus')))),
   ];
 }
 

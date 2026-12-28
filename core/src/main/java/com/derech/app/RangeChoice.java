@@ -1,6 +1,8 @@
 package com.derech.app;
 
-/** The days and half hours on offer when choosing a range of times to leave. Starts with "Now" today. */
+import java.util.Arrays;
+
+/** The days and half hours on offer when choosing a range of times to leave, on one day or on several. */
 final class RangeChoice {
     static final int STEP = 1800;
     // The last buses of a day leave after midnight.
@@ -10,13 +12,22 @@ final class RangeChoice {
     private final int secondNow;
     final int[] days;
     int day;
+    /** The coming week, which several days are chosen from. Doesn't include today, since it has partly passed. */
+    final int[] week;
+
+    final boolean[] isPicked;
+    boolean isSeveralDays;
     int[] starts;
     int from;
     int[] ends;
     int to;
 
-    /** Starts at the given range, or on the next day if it has passed today. */
-    RangeChoice(long now, int lastDay, TimeRange wanted) {
+    /**
+     * Starts at the given range, or on the next day if it has passed today.
+     *
+     * @param weekdays the ones to start with when choosing several days, one bit each from Sunday
+     */
+    RangeChoice(long now, int lastDay, TimeRange wanted, int weekdays) {
         today = IsraelTime.dayOf(now);
         secondNow = IsraelTime.secondOfDay(now) / 60 * 60;
         days = new int[Math.max(1, lastDay - today + 1)];
@@ -28,6 +39,20 @@ final class RangeChoice {
             wantedDay++;
         }
         day = Math.min(days.length - 1, wantedDay - today);
+        week = new int[Math.max(0, Math.min(7, lastDay - today))];
+        isPicked = new boolean[week.length];
+        int picked = 0;
+        for (int i = 0; i < week.length; i++) {
+            week[i] = today + 1 + i;
+            isPicked[i] = wanted.isSeveralDays()
+                    ? Arrays.binarySearch(wanted.days, week[i]) >= 0
+                    : (weekdays >> IsraelTime.weekday(week[i]) & 1) != 0;
+            picked += isPicked[i] ? 1 : 0;
+        }
+        if (picked == 0 && week.length > 0) {
+            isPicked[0] = true;
+        }
+        isSeveralDays = wanted.isSeveralDays() && week.length > 1;
         loadStarts();
         from = nearest(starts, wanted.from);
         loadEnds();
@@ -35,11 +60,25 @@ final class RangeChoice {
     }
 
     TimeRange selected() {
-        return new TimeRange(days[day], starts[from], ends[to]);
+        return new TimeRange(selectedDays(), starts[from], ends[to]);
+    }
+
+    int[] selectedDays() {
+        if (!isSeveralDays) {
+            return new int[] {days[day]};
+        }
+        int[] picked = new int[week.length];
+        int count = 0;
+        for (int i = 0; i < week.length; i++) {
+            if (isPicked[i]) {
+                picked[count++] = week[i];
+            }
+        }
+        return Arrays.copyOf(picked, count);
     }
 
     private boolean isToday() {
-        return days[day] == today;
+        return !isSeveralDays && days[day] == today;
     }
 
     private void loadStarts() {
@@ -76,6 +115,24 @@ final class RangeChoice {
     void selectDay(int index) {
         TimeRange old = selected();
         day = index;
+        loadHours(old);
+    }
+
+    void selectSeveralDays(boolean isSeveral) {
+        TimeRange old = selected();
+        isSeveralDays = isSeveral;
+        loadHours(old);
+    }
+
+    /** Adds a day of the coming week or takes it out. At least one stays. */
+    void togglePicked(int index) {
+        isPicked[index] = !isPicked[index];
+        if (selectedDays().length == 0) {
+            isPicked[index] = true;
+        }
+    }
+
+    private void loadHours(TimeRange old) {
         loadStarts();
         from = nearest(starts, old.from);
         loadEnds();

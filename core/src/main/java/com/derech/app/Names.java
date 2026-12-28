@@ -282,6 +282,37 @@ final class Names {
                         [ymd[1] - 1];
     }
 
+    /** For example "Sun to Thu", "Mon, Wed" or "every day". */
+    static String formatWeekdays(int[] days) {
+        boolean[] isIn = new boolean[8];
+        int count = 0;
+        for (int day : days) {
+            int weekday = IsraelTime.weekday(day);
+            count += isIn[weekday] ? 0 : 1;
+            isIn[weekday] = true;
+        }
+        if (count == 7) {
+            return "every day";
+        }
+        StringBuilder text = new StringBuilder();
+        for (int first = 0; first < 7; first++) {
+            if (!isIn[first]) {
+                continue;
+            }
+            int last = first;
+            while (isIn[last + 1]) {
+                last++;
+            }
+            // Two in a row read better apart.
+            String name = shortDayName(first) + (last > first + 1 ? " to " + shortDayName(last) : "");
+            text.append(text.length() == 0 ? "" : ", ").append(name);
+            if (last > first + 1) {
+                first = last;
+            }
+        }
+        return text.toString();
+    }
+
     static String formatMinutes(long secs) {
         long minutes = Math.round(secs / 60.0);
         if (minutes < 60) {
