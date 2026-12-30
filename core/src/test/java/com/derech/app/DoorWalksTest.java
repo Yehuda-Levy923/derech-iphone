@@ -225,6 +225,19 @@ public class DoorWalksTest {
     }
 
     @Test
+    public void platformsInOneSpotAreAskedAboutOnce() throws Exception {
+        TestFeed feed = new TestFeed().stop(1000, 31.8, 35.0);
+        for (int i = 1; i <= 20; i++) {
+            feed.stop(i, 31.499, 35.001).line(String.valueOf(i), "daily", new int[] {i, 1000}, 30, "08:10");
+        }
+        measure(feed.build(), HOME);
+        assertEquals(2, asked.get(0).size());
+        for (int i = 1; i <= 20; i++) {
+            assertTrue(DoorWalks.around(HOME).metresTo(i) > 0);
+        }
+    }
+
+    @Test
     public void aWalkThatCantBeMeasuredIsntAskedAboutAgain() throws Exception {
         offRoad = 300;
         Timetable timetable = timetable();

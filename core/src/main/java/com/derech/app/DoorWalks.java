@@ -149,6 +149,8 @@ final class DoorWalks {
             // Places in walking distance, then stops.
             final List<double[]> places = new ArrayList<>();
             final List<Integer> stops = new ArrayList<>();
+            // The platforms of a station can all be in one spot, so only the first is asked about.
+            final Map<Long, List<Integer>> stopsBySpot = new HashMap<>();
             int requests;
 
             Part(double[] place, int radius) {
@@ -170,13 +172,21 @@ final class DoorWalks {
                 }
                 Collections.sort(closestFirst);
                 for (long stop : closestFirst) {
-                    stops.add((int) stop);
+                    List<Integer> sameSpot = stopsBySpot.computeIfAbsent(spotOf((int) stop), key -> new ArrayList<>());
+                    if (sameSpot.isEmpty()) {
+                        stops.add((int) stop);
+                    }
+                    sameSpot.add((int) stop);
                 }
             }
 
             boolean isDone() {
                 return requests == MOST_REQUESTS || places.isEmpty() && stops.isEmpty();
             }
+        }
+
+        private long spotOf(int stop) {
+            return (long) timetable.stopLat[stop] << 32 | timetable.stopLon[stop];
         }
 
         Round(Timetable timetable, int radius, List<double[]> around) {
@@ -233,7 +243,9 @@ final class DoorWalks {
                 if (i < others) {
                     changed.places.add(new double[] {targets.get(i)[0], targets.get(i)[1], metres[i]});
                 } else if (metres[i] != UNKNOWN) {
-                    changed.metresByStop.put(timetable.stopCode[part.stops.get(i - others)], metres[i]);
+                    for (int stop : part.stopsBySpot.get(spotOf(part.stops.get(i - others)))) {
+                        changed.metresByStop.put(timetable.stopCode[stop], metres[i]);
+                    }
                 }
             }
             part.places.clear();

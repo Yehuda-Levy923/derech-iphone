@@ -156,14 +156,17 @@ function keepDelays() {
  */
 async function askRouter(request) {
   if (Date.now() < router.restUntil) throw new Error('leaving the walking server alone');
-  const turn = Math.max(Date.now(), router.nextAt);
-  router.nextAt = turn + 1100;
-  await wait(turn - Date.now());
+  const send = async () => {
+    const turn = Math.max(Date.now(), router.nextAt);
+    router.nextAt = turn + 1100;
+    await wait(turn - Date.now());
+    return fetch(ROUTER + request, { signal: AbortSignal.timeout?.(8000) });
+  };
   let response;
   try {
-    response = await fetch(ROUTER + request, { signal: AbortSignal.timeout?.(8000) });
+    // A connection can drop for a moment, so one failure doesn't say much.
+    response = await send().catch(error => error.name === 'TypeError' && navigator.onLine ? send() : Promise.reject(error));
   } catch (error) {
-    // Usually the phone's own connection, which can be back in a moment.
     restRouter(20);
     throw error;
   }
