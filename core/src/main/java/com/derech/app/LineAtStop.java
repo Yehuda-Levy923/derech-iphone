@@ -12,7 +12,7 @@ final class LineAtStop {
     final int stop;
     List<Lines.Departure> departures = new ArrayList<>();
     // Distance from the user, or -1 if unknown.
-    int metres = -1;
+    Walk walk;
 
     LineAtStop(Lines.Line line, List<Integer> patterns, int stop) {
         this.line = line;
@@ -100,10 +100,7 @@ final class LineAtStop {
             }
             LineAtStop pattern = new LineAtStop(line, patterns, nearest);
             if (here != null) {
-                pattern.metres = (int) (Math.hypot(
-                                timetable.stopX[nearest] - Timetable.toX(here[1]),
-                                timetable.stopY[nearest] - Timetable.toY(here[0]))
-                        * Planner.DETOUR);
+                pattern.walk = Walk.to(timetable, here, nearest);
             }
             if (stops && (way == null || way.equals(patterns))) {
                 out.add(0, pattern);
@@ -233,7 +230,7 @@ final class LineAtStop {
                                     timetable.stopY[stop] - Timetable.toY(here[0]));
                     LineAtStop pattern = new LineAtStop(line, patterns, stop);
                     if (here != null) {
-                        pattern.metres = (int) (distance * Planner.DETOUR);
+                        pattern.walk = Walk.to(timetable, here, stop);
                     }
                     int insertAt = out.size();
                     while (insertAt > 0 && far.get(insertAt - 1)[0] > distance) {

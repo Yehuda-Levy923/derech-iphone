@@ -178,7 +178,7 @@ final class Tremp {
     }
 
     private static int walkSeconds(Timetable timetable, Planner.Options options, int a, int b) {
-        return a == b ? 0 : (int) (metresBetween(timetable, a, b) * Planner.DETOUR / options.speed);
+        return a == b ? 0 : (int) (Walk.between(timetable, a, b).metres / options.speed);
     }
 
     /**
@@ -340,7 +340,7 @@ final class Tremp {
         Map<Integer, int[]> candidates = new HashMap<>();
         for (int k = 0; k < near.size; k += 2) {
             int endStop = near.items[k];
-            int walk = (int) (near.items[k + 1] * Planner.DETOUR / options.speed);
+            int walk = (int) (Walk.to(timetable, to, endStop).metres / options.speed);
             for (int entry = timetable.stopLinesStart[endStop];
                     entry < timetable.stopLinesStart[endStop + 1];
                     entry++) {

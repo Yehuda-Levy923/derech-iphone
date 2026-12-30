@@ -16,11 +16,15 @@ final class RideGuide {
     static final int LAST_WALK = 6;
     static final int ARRIVED = 7;
 
+    private static final int UNKNOWN_SHARE = -1;
+    static final String GUESSED_WALK = "The walk is a straight-line guess, so allow more time";
+
     int kind;
     String headline = "";
     String detail = "";
     String next = "";
     String warning;
+    boolean isWalkGuessed;
     boolean live;
     Trip.Leg bus;
     long arrival;
@@ -79,13 +83,14 @@ final class RideGuide {
                 guide.arrival = now;
                 return guide;
             }
+            double share = shareOfWay(timetable, trip.legs.get(trip.legs.size() - 1), ends);
+            int walkMetres = (int) (metresToGoal * Planner.DETOUR * (share > 0 ? share : 1));
+            guide.isWalkGuessed = share < 0 && walkMetres >= Footpaths.SHORT_WALK;
             long walkSeconds =
-                    metresToGoal < 0 ? Math.max(60, trip.arrival() - now) : walkSeconds(options, metresToGoal);
+                    metresToGoal < 0 ? Math.max(60, trip.arrival() - now) : (long) (walkMetres / options.speed);
             guide.kind = LAST_WALK;
             guide.headline = "Walk " + Names.formatMinutes(Math.max(60, walkSeconds));
-            guide.detail = "to "
-                    + name
-                    + (metresToGoal < 0 ? "" : ", " + Names.formatDistance((int) (metresToGoal * Planner.DETOUR)));
+            guide.detail = "to " + name + (metresToGoal < 0 ? "" : ", " + Names.formatDistance(walkMetres));
             guide.arrival = now + walkSeconds;
             guide.target = new double[] {ends[2], ends[3]};
             return guide;
@@ -173,25 +178,26 @@ final class RideGuide {
                     + (metresToStop < 0 ? "" : ", " + Names.formatDistance(metresToStop) + " away in a straight line");
             return guide;
         }
-        // Scale the distance by how much longer the real path is than the straight line.
-        double real = 1;
-        int at = trip.legs.indexOf(ride) - 1;
-        if (leg > 0 && at > 0 && trip.legs.get(at).walk) {
-            Trip.Leg walkSeconds = trip.legs.get(at);
-            int seconds = metresBetween(
-                    new double[] {
-                        timetable.stopLat[walkSeconds.fromStop] / 1e6, timetable.stopLon[walkSeconds.fromStop] / 1e6
-                    },
-                    guide.target);
-            if (seconds > 40) {
-                real = Math.max(0.77, Math.min(4, walkSeconds.metres / (seconds * Planner.DETOUR)));
-            }
+        Walk known = here == null || leg > 0 ? null : Walk.to(timetable, here, ride.fromStop);
+        int walkMetres;
+        if (known != null && !known.isGuess) {
+            walkMetres = known.metres;
+        } else {
+            int at = trip.legs.indexOf(ride) - 1;
+            Trip.Leg planned = at >= 0 && trip.legs.get(at).walk ? trip.legs.get(at) : null;
+            boolean isOnTheWay = planned != null && (leg > 0 || isOnPlannedWalk(timetable, trip, here, ends));
+            double share = isOnTheWay ? shareOfWay(timetable, planned, ends) : UNKNOWN_SHARE;
+            walkMetres = (int) (metresToStop * Planner.DETOUR * (share > 0 ? share : 1));
+            guide.isWalkGuessed = metresToStop < 0
+                    ? planned != null && Footpaths.isGuess(timetable, planned, ends)
+                    : share < 0 && walkMetres >= Footpaths.SHORT_WALK;
         }
         long walk = metresToStop < 0
                 ? leg == 0 && trip.legs.get(0).walk ? trip.legs.get(0).seconds() : 0
-                : (long) (walkSeconds(options, metresToStop) * real);
+                : (long) (walkMetres / options.speed);
         if (metresToStop >= 0 && (metresToStop < 70 || metresToStop < 400 && in < 60) || metresToStop < 0 && leg > 0) {
             guide.kind = WAIT;
+            guide.isWalkGuessed = false;
             guide.headline = "The " + num + " comes " + when;
             guide.detail = "Wait at " + on;
             if (times.bus != null && !times.gone && times.bus.passed >= 0) {
@@ -222,7 +228,7 @@ final class RideGuide {
         guide.kind = WALK;
         guide.headline = "Walk to " + bare;
         guide.detail = code
-                + (metresToStop < 0 ? "" : Names.formatDistance((int) (metresToStop * Planner.DETOUR * real)) + ", ")
+                + (metresToStop < 0 ? "" : Names.formatDistance(walkMetres) + ", ")
                 + Names.formatMinutes(Math.max(60, walk))
                 + ". The "
                 + num
@@ -252,8 +258,32 @@ final class RideGuide {
                 Math.hypot((from[1] - to[1]) * Timetable.METRES_PER_LON, (from[0] - to[0]) * Timetable.METRES_PER_LAT);
     }
 
-    static long walkSeconds(Planner.Options options, int metres) {
-        return (long) (metres * Planner.DETOUR / options.speed);
+    /** Whether the rider is on the walk the trip starts with, and not somewhere else. */
+    static boolean isOnPlannedWalk(Timetable timetable, Trip trip, double[] here, double[] ends) {
+        Trip.Leg first = trip.legs.get(0);
+        if (here == null || ends == null || !first.walk || first.toStop < 0) {
+            return false;
+        }
+        double[] stop = {timetable.stopLat[first.toStop] / 1e6, timetable.stopLon[first.toStop] / 1e6};
+        return metresBetween(here, stop) <= metresBetween(new double[] {ends[0], ends[1]}, stop) + 200;
+    }
+
+    /**
+     * How the real length of a planned walk compares with the usual one for its straight line, to tell
+     * what is left of it. {@link #UNKNOWN_SHARE} if the real length isn't known.
+     */
+    private static double shareOfWay(Timetable timetable, Trip.Leg walk, double[] ends) {
+        if (!walk.walk || Footpaths.isGuess(timetable, walk, ends)) {
+            return UNKNOWN_SHARE;
+        }
+        double[] from = walk.fromStop < 0 ? new double[] {ends[0], ends[1]} : placeOf(timetable, walk.fromStop);
+        double[] to = walk.toStop < 0 ? new double[] {ends[2], ends[3]} : placeOf(timetable, walk.toStop);
+        int straight = metresBetween(from, to);
+        return straight <= 40 ? 1 : Math.max(0.77, Math.min(4, walk.metres / (straight * Planner.DETOUR)));
+    }
+
+    private static double[] placeOf(Timetable timetable, int stop) {
+        return new double[] {timetable.stopLat[stop] / 1e6, timetable.stopLon[stop] / 1e6};
     }
 
     /** The last stop passed, from the user's location, the bus or the clock, in that order. */

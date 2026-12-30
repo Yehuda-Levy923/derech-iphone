@@ -1,6 +1,6 @@
 // One trip, step by step.
 import { h, replace, stop, badge, button, icon, page, open, section, share } from './ui.js';
-import { ask, askLive } from './core.js';
+import { ask, askLive, freshWalks } from './core.js';
 import { still } from './motion.js';
 import * as location from './location.js';
 import { TileMap, drawAnswer, allPoints } from './map.js';
@@ -26,14 +26,18 @@ export function openTrip(id) {
 
   async function refresh() {
     await askLive('trip', () => ({ trip: id }), draw, () => view.element.isConnected);
+    if (await freshWalks(trip?.walks)) await drawAgain();
     // What happens after missing a bus takes a search of its own for each.
     for (let i = 0; i < 6 && view.element.isConnected; i++) {
       const { changed } = await ask('ifMissed', { trip: id, leg: i });
-      if (!changed) continue;
-      const answer = await ask('trip', { trip: id });
-      await still();
-      if (view.element.isConnected) draw(answer);
+      if (changed) await drawAgain();
     }
+  }
+
+  async function drawAgain() {
+    const answer = await ask('trip', { trip: id });
+    await still();
+    if (view.element.isConnected) draw(answer);
   }
 
   function draw(answer) {
@@ -74,6 +78,7 @@ export function openTrip(id) {
   function walk(leg) {
     return h('div.leg.foot', null, h('div.at', null, leg.time), h('div.what', null,
       h('div', null, leg.text, leg.stop ? stop(leg.stop, true) : h('bdi', null, leg.place)),
+      leg.warning && h('div.small.warn.medium', null, leg.warning),
       h('div.small.muted', null, leg.distance, '  ',
         h('a.link', { href: walkingDirections(leg.lat, leg.lon), target: '_blank', rel: 'noopener', style: 'text-decoration:none' }, 'Directions'))));
   }

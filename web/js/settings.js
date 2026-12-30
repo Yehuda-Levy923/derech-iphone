@@ -1,6 +1,6 @@
 // Settings, on a few pages: what people change now and then comes first, and what they set once is a tap further.
 import { h, replace, button, section, segments, page, open, choose, toast } from './ui.js';
-import { ask, useSettings, update, forgetDelays, state } from './core.js';
+import { ask, useSettings, update, forgetDelays, forgetPlaces, walkServer, state } from './core.js';
 import * as store from './store.js';
 import { choosePlace } from './places.js';
 import { forgetLastWay } from './route.js';
@@ -70,7 +70,16 @@ const drawSettings = draw => [
   row('About Derech', null, openAbout),
 ];
 
-const openMore = () => openPage('More settings', draw => {
+let walkStatus = '';
+
+/** When the walking server last answered, as someone may wonder why walks are only a guess. */
+async function checkWalkServer() {
+  const { answeredAt, isResting } = await walkServer();
+  walkStatus = isResting ? ". It isn't answering now"
+    : answeredAt ? `. It last answered at ${new Date(answeredAt * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : '';
+}
+
+const openMore = () => checkWalkServer().then(() => openPage('More settings', draw => {
   const pace = store.get('pace');
   const discount = store.get('discount');
   const waits = [0, 60, 120, 180, 300, 600];
@@ -81,7 +90,10 @@ const openMore = () => openPage('More settings', draw => {
     pick('Spare time at each change', minutes(store.get('change')), waits, store.get('change'), minutes, set('change')),
     pick('Prices', DISCOUNTS[discount][0], [0, 1, 2, 3, 4], discount, i => DISCOUNTS[i], set('discount')),
     flip('Trempim', 'Shows where a ride would beat the bus', store.get('tremp'), set('tremp')),
-    flip('Real walking paths', 'Walks between stops go by the streets', store.get('footpaths'), set('footpaths')),
+    flip('Real walking paths', `Your start and destination go to a walking server${store.get('footpaths') ? walkStatus : ''}`, store.get('footpaths'), async on => {
+      if (!on) await forgetPlaces();
+      change('footpaths', on, draw);
+    }),
     section('Alerts'),
     flip('Sound', 'Works while Derech is open with the screen on', store.get('sound'), set('sound')),
     pick('Spare time at the first stop', minutes(store.get('early')), [0, 120, 300, 600], store.get('early'), minutes, set('early')),
@@ -97,7 +109,7 @@ const openMore = () => openPage('More settings', draw => {
     row('Timetable', timetableText(), openTimetable),
     row('Clear recent places', null, () => { store.set('recentPlaces', []); store.set('recentBuses', []); toast('Cleared'); }),
   ];
-});
+}));
 
 function lastWayHome(draw) {
   const home = store.get('home');
@@ -162,8 +174,8 @@ const ABOUT = [
 Trains rarely report. Jerusalem's light rail, the Carmelit and Haifa's cable car never do.`
     : "They aren't on yet in this version. All times are from the timetable, so a bus may be late or not come."],
   ['Prices', 'For paying ride by ride. “About” means the price could be one step higher or lower.'],
-  ['Estimates', `The chance of missing a bus ${RELAY ? 'comes from live times and usual delays' : 'comes from how late buses usually run'}. Walks go by the streets where those are known. Other walks are the straight line plus 30%.`],
-  ['Privacy', "No ads and no account, and nothing about you is collected. Routes are worked out on your phone. Derech sends the address you type to Photon, with roughly where you are. It asks a walking server about the way between two stops, OpenStreetMap for the map, and GitHub for new versions and timetables."],
+  ['Estimates', `The chance of missing a bus ${RELAY ? 'comes from live times and usual delays' : 'comes from how late buses usually run'}. Walks go by the streets where those are known. A walk marked ~ is the straight line plus 30%.`],
+  ['Privacy', "No ads and no account, and nothing about you is collected. Routes are worked out on your phone. Derech sends the address you type to Photon, with roughly where you are. It asks a walking server for the way on foot, OpenStreetMap for the map, and GitHub for new versions and timetables. The walking server, run by the FOSSGIS association in Germany, gets your start and destination, and where you are during a ride if you leave the planned walk. It keeps a log. Turn off Real walking paths to send it nothing."],
   ['Sources', `Timetable and prices: Israel's Ministry of Transport.${RELAY && ' Live times: the Ministry, through Open Bus.'}
 Map: © OpenStreetMap contributors. Walking paths: FOSSGIS. Addresses: Photon by komoot.`],
 ];

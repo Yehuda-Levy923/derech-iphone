@@ -1,6 +1,6 @@
 // Following a ride: what to do now, and alerts when it's time to leave, get on and get off.
 import { h, replace, badge, mark, button, icon, open, page, back, top, toast } from './ui.js';
-import { ask, now, freshPositions } from './core.js';
+import { ask, now, freshPositions, measureWalks, inTime } from './core.js';
 import * as store from './store.js';
 import * as location from './location.js';
 import { TileMap, drawAnswer, allPoints } from './map.js';
@@ -68,8 +68,14 @@ async function look() {
   update(await ask('ride', place()));
   if (now() - newsAt < NEWS_EVERY || !view) return;
   newsAt = now();
-  await freshPositions();
+  await Promise.all([freshPositions(), measureAround(false)]);
   if (view && !view.over) update(await ask('rideNews', place()));
+}
+
+/** Gets the real walks that the ride needs next. */
+async function measureAround(isLost) {
+  const answer = await ask('ridePlaces', { ...place(), isLost });
+  if (answer) await inTime(measureWalks(answer.places));
 }
 
 async function tell(what) {
@@ -222,6 +228,7 @@ function showRide() {
         h('h2', { class: view.act ? 'act' : '' }, view.headline),
         view.badge && h('div.row', { style: 'margin-top:10px' }, badge(view.badge, 20), mark(view.live)),
         h('p', null, view.detail),
+        view.walkWarning && h('p.warn.medium', { style: 'font-size:17px' }, view.walkWarning),
         view.warning && h('p.warn.medium', { style: 'font-size:17px' }, view.warning),
         view.next && h('p.next', null, view.next)),
       impact && h('div.block', { style: 'margin:0 0 2px;padding:12px 16px' },
@@ -238,8 +245,9 @@ function showRide() {
   }
 
   function actions() {
-    const missed = () => {
+    const missed = async () => {
       toast('Looking for the next best way…');
+      await measureAround(true);
       tell('missed');
     };
     return [

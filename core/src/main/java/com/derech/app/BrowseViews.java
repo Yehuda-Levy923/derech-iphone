@@ -74,7 +74,7 @@ final class BrowseViews {
         for (String id : ids) {
             LineAtStop board = boards.size() < 5 ? LineAtStop.byId(lines, id) : null;
             if (board != null) {
-                board.metres = Show.metresTo(timetable, board.stop, here);
+                board.walk = Walk.to(timetable, here, board.stop);
                 boards.add(board);
             }
         }
@@ -249,11 +249,11 @@ final class BrowseViews {
     }
 
     private Json stopRow(int stop, int way, double[] here, String subtitle) {
-        int metres = Show.metresTo(timetable, stop, here);
+        Walk walk = Walk.to(timetable, here, stop);
         return Show.stop(timetable, stop)
                 .put("way", way)
                 .put("subtitle", subtitle)
-                .put("distance", metres < 3000 ? Show.distance(metres) : null);
+                .put("distance", walk != null && walk.metres < 3000 ? Show.distance(walk) : null);
     }
 
     /** Stops to choose from when no line is chosen yet. */
@@ -317,7 +317,7 @@ final class BrowseViews {
             Collections.sort(
                     sorted,
                     (a, b) -> Integer.compare(
-                            Show.metresTo(timetable, a, here), Show.metresTo(timetable, b, here)));
+                            Walk.to(timetable, here, a).metres, Walk.to(timetable, here, b).metres));
             for (int i = 0; i < 3 && i < sorted.size(); i++) {
                 near.add(stopRow(sorted.get(i), way, here, null));
             }
@@ -383,7 +383,7 @@ final class BrowseViews {
                     .put("way", lines.directions(line).indexOf(board.patterns))
                     .put("pattern", board.patterns.get(0))
                     .put("stop", Show.stop(timetable, board.stop))
-                    .put("distance", Show.distance(board.metres))
+                    .put("distance", Show.distance(board.walk))
                     .put("times", times));
         }
         return withCodes(Json.object()
@@ -449,7 +449,7 @@ final class BrowseViews {
         return withCodes(Json.object()
                 .put("stop", Show.stop(timetable, stop))
                 .put("hebrewName", Names.hebrew ? null : timetable.text(timetable.stopName[stop]))
-                .put("distance", Show.distance(Show.metresTo(timetable, stop, here)))
+                .put("distance", Show.distance(Walk.to(timetable, here, stop)))
                 .put("lines", chips)
                 .put("days", wholeDay ? days(day) : null)
                 .put("rows", rows)

@@ -51,7 +51,7 @@ final class AcrossDaysSearch implements BestTimeSearch {
     }
 
     @Override
-    public List<int[]> unknownWalks() {
+    public List<Footpaths.Unknown> unknownWalks() {
         List<Trip> trips = new ArrayList<>();
         if (!best.choices.isEmpty() && !isWalkingAsQuick()) {
             for (BestAcrossDays.Day day : best.choices.get(0).days) {
@@ -60,7 +60,7 @@ final class AcrossDaysSearch implements BestTimeSearch {
                 }
             }
         }
-        return Footpaths.unknownWalks(timetable, trips, 6);
+        return Footpaths.unknownWalks(timetable, trips, ends, false, 6);
     }
 
     private boolean isWalkingAsQuick() {
@@ -115,7 +115,11 @@ final class AcrossDaysSearch implements BestTimeSearch {
                         .put("isRisky", isRisky(other)));
             }
         }
-        return json.put("days", days).put("others", others);
+        boolean isGuess = false;
+        for (BestAcrossDays.Day day : choice.days) {
+            isGuess |= day.trip != null && Footpaths.hasGuess(timetable, day.trip, ends);
+        }
+        return json.put("days", days).put("others", others).put("isGuess", isGuess);
     }
 
     private static Json describe(BestAcrossDays.Choice choice) {
@@ -220,7 +224,7 @@ final class AcrossDaysSearch implements BestTimeSearch {
         }
         Trip.Risk risk = RouteAims.mainRisk(day.trip);
         return row.put("arrive", IsraelTime.formatTime(day.trip.arrival()))
-                .put("chips", TripViews.chips(timetable, day.trip))
+                .put("chips", TripViews.chips(timetable, day.trip, ends))
                 .put("duration", Names.formatMinutes(day.seconds))
                 .put("risk", risk == null ? null : RouteAims.describeRisk(timetable, day.trip, risk, 0));
     }

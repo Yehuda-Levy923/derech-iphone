@@ -57,15 +57,17 @@ final class TripViews {
     }
 
     /** The rides and longer walks of a trip in order. */
-    static Json chips(Timetable timetable, Trip trip) {
+    static Json chips(Timetable timetable, Trip trip, double[] ends) {
         Json chips = Json.array();
         if (trip.rideCount() == 0) {
-            return chips.add(Json.object().put("walk", "Walk, " + Names.formatDistance(trip.walkMetres())));
+            String mark = Footpaths.hasGuess(timetable, trip, ends) ? "~" : "";
+            return chips.add(Json.object().put("walk", "Walk, " + mark + Names.formatDistance(trip.walkMetres())));
         }
         for (Trip.Leg leg : trip.legs) {
             if (leg.walk) {
                 if (leg.metres >= 15 && leg.seconds() >= 20) {
-                    chips.add(Json.object().put("walk", Names.formatMinutes(Math.max(60, leg.seconds()))));
+                    boolean isGuess = Footpaths.isGuess(timetable, leg, ends);
+                    chips.add(Json.object().put("walk", Show.walk(leg.seconds(), isGuess)));
                 }
                 continue;
             }
@@ -93,7 +95,8 @@ final class TripViews {
                 .put("duration", Names.formatMinutes(trip.arrival() - trip.departure()))
                 .put("arrive", IsraelTime.formatTime(trip.arrival()))
                 .put("leaveAt", IsraelTime.formatTime(trip.departure()))
-                .put("chips", chips(timetable, trip))
+                .put("chips", chips(timetable, trip, open.ends))
+                .put("isGuess", Footpaths.hasGuess(timetable, trip, open.ends))
                 .put("urgent", soon && in < 180)
                 .put(
                         "leave",
@@ -231,7 +234,7 @@ final class TripViews {
     /** Everything the screen of one trip shows. */
     static Json trip(Timetable timetable, Lines lines, Open open, long now) {
         Trip trip = open.trip;
-        Footpaths.applyToTrip(timetable, Settings.options(), trip);
+        Footpaths.applyToTrip(timetable, Settings.options(), trip, open.ends);
         List<LegTracker.LegTimes> times = legTimes(timetable, trip);
         long leave = trip.departure();
         long arrive = trip.arrival();
@@ -340,10 +343,12 @@ final class TripViews {
     }
 
     private static Json walk(Timetable timetable, Open open, Trip.Leg leg, boolean last, long start) {
+        boolean isGuess = Footpaths.isGuess(timetable, leg, open.ends);
         Json json = Json.object()
                 .put("walk", true)
                 .put("time", IsraelTime.formatTime(start))
-                .put("text", "Walk " + Names.formatMinutes(Math.max(60, leg.seconds())) + " to ")
+                .put("warning", isGuess ? "A straight-line guess. The real walk can be longer." : null)
+                .put("text", "Walk " + (isGuess ? "about " : "") + Names.formatMinutes(Math.max(60, leg.seconds())) + " to ")
                 .put("distance", Names.formatDistance(leg.metres))
                 .put("lat", last ? open.ends[2] : timetable.stopLat[leg.toStop] / 1e6)
                 .put("lon", last ? open.ends[3] : timetable.stopLon[leg.toStop] / 1e6);
@@ -644,7 +649,7 @@ final class TripViews {
                     labels.add(Json.object()
                             .put("lat", middle[0] / 1e6)
                             .put("lon", middle[1] / 1e6)
-                            .put("text", Names.formatMinutes(Math.max(60, leg.seconds()))));
+                            .put("text", Show.walk(leg.seconds(), Footpaths.isGuess(timetable, leg, ends))));
                 }
                 continue;
             }
@@ -681,7 +686,7 @@ final class TripViews {
         int fromLon = leg.fromStop < 0 ? (int) Math.round(ends[1] * 1e6) : timetable.stopLon[leg.fromStop];
         int toLat = leg.toStop < 0 ? (int) Math.round(ends[2] * 1e6) : timetable.stopLat[leg.toStop];
         int toLon = leg.toStop < 0 ? (int) Math.round(ends[3] * 1e6) : timetable.stopLon[leg.toStop];
-        int[] path = Footpaths.pointsBetween(timetable, leg.fromStop, leg.toStop);
+        int[] path = Footpaths.pointsOf(timetable, leg, ends);
         if (path == null) {
             return new int[] {fromLat, fromLon, toLat, toLon};
         }

@@ -17,13 +17,14 @@ public final class Engine {
     private static BestTimeSearch shownBestTime;
     private static TimeChoice timeChoice;
     private static RangeChoice rangeChoice;
+    private static DoorWalks.Round doorRound;
 
     public static void main(String[] args) {}
 
     /**
      * Takes in a file.
      *
-     * @param about what it belongs to: the time of a snapshot, stop codes or a pair of stops
+     * @param about what it belongs to: the time of a snapshot, stop codes or a walk
      */
     @JSExport
     public static String use(String kind, String about, Int8Array data) {
@@ -50,8 +51,14 @@ public final class Engine {
                     Live.useArrivals(new Args("{\"codes\":[" + about + "]}").numbers("codes"), bytes);
                     break;
                 case "path":
-                    String[] stops = about.split(" ");
-                    Footpaths.add(timetable, Integer.parseInt(stops[0]), Integer.parseInt(stops[1]), bytes);
+                    Footpaths.add(timetable, about, bytes);
+                    break;
+                case "doors":
+                    DoorWalks.load(bytes);
+                    Footpaths.forgetDoors();
+                    break;
+                case "doorWalks":
+                    doorRound.take(bytes);
                     break;
                 default:
                     throw new IOException("unknown file " + kind);
@@ -73,12 +80,14 @@ public final class Engine {
         Live.reset();
     }
 
-    /** What the app has learned, to keep for next time: usual delays or walking paths. */
+    /** What the app has learned, to keep for next time: usual delays, walking paths or walks around places. */
     @JSExport
     public static Int8Array keep(String kind) {
         try {
             return Int8Array.copyFromJavaArray(
-                    kind.equals("delays") ? Live.usualDelays.save() : Footpaths.save());
+                    kind.equals("delays")
+                            ? Live.usualDelays.save()
+                            : kind.equals("doors") ? DoorWalks.save() : Footpaths.save());
         } catch (IOException e) {
             return null;
         }
@@ -123,6 +132,13 @@ public final class Engine {
             case "walksChanged":
                 Footpaths.apply(timetable);
                 return null;
+            case "measureWalks":
+                doorRound = new DoorWalks.Round(timetable, Settings.maxWalk, args.points("places"));
+                return null;
+            case "nextWalks":
+                return Json.object().put("points", points(doorRound.next()));
+            case "tooManyWalks":
+                return Json.object().put("again", doorRound.askForLess());
             case "about":
                 return Json.object()
                         .put("today", IsraelTime.dayOf(Live.now()))
@@ -190,6 +206,17 @@ public final class Engine {
             default:
                 return answerAboutTrips(question, args, here);
         }
+    }
+
+    private static Json points(List<double[]> places) {
+        if (places == null) {
+            return null;
+        }
+        Json points = Json.array();
+        for (double[] place : places) {
+            points.add(Json.array().add(place[0]).add(place[1]));
+        }
+        return points;
     }
 
     private static Json answerAboutTrips(String question, Args args, double[] here) throws IOException {
@@ -268,10 +295,13 @@ public final class Engine {
                 .put("walks", walks(search.unknownWalks()));
     }
 
-    private static Json walks(List<int[]> pairs) {
+    private static Json walks(List<Footpaths.Unknown> unknown) {
         Json walks = Json.array();
-        for (int[] walk : pairs) {
-            walks.add(walk(walk));
+        for (Footpaths.Unknown walk : unknown) {
+            walks.add(Json.object()
+                    .put("about", walk.about)
+                    .put("from", Json.array().add(walk.from[0]).add(walk.from[1]))
+                    .put("to", Json.array().add(walk.to[0]).add(walk.to[1])));
         }
         return walks;
     }
@@ -326,18 +356,6 @@ public final class Engine {
                                 : rangeChoice.day < 2 ? dayName.toLowerCase() : dayName));
     }
 
-    /** Two stops whose walking path isn't known yet, with their places. */
-    private static Json walk(int[] stops) {
-        return Json.object()
-                .put("stops", stops[0] + " " + stops[1])
-                .put("from", place(stops[0]))
-                .put("to", place(stops[1]));
-    }
-
-    private static Json place(int stop) {
-        return Json.array().add(timetable.stopLat[stop] / 1e6).add(timetable.stopLon[stop] / 1e6);
-    }
-
     private static Json answerAboutTrip(String question, Args args, TripViews.Open open) {
         switch (question) {
             case "trip":
@@ -345,6 +363,7 @@ public final class Engine {
                 TripViews.addCodes(timetable, open.trip, codes, true, Live.now());
                 return TripViews.trip(timetable, lines, open, Live.now())
                         .put("codes", numbers(codes))
+                        .put("walks", walks(Footpaths.unknownWalks(timetable, List.of(open.trip), open.ends, true, 8)))
                         .put("saved", TripCodec.encode(timetable, open.trip, open.name, open.ends));
             case "ifMissed":
                 return Json.object()
@@ -380,6 +399,8 @@ public final class Engine {
             case "rideNews":
                 ride.refresh();
                 break;
+            case "ridePlaces":
+                return Json.object().put("places", points(ride.placesToMeasure(args.is("isLost"))));
             case "boarded":
                 ride.boarded();
                 break;

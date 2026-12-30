@@ -215,7 +215,7 @@ final class RoadViews {
                                 + (dropOff.detourSeconds >= 60
                                         ? ", " + Names.formatMinutes(dropOff.detourSeconds) + " extra for the driver"
                                         : ""))
-                .put("chips", TripViews.chips(timetable, dropOff.trip))
+                .put("chips", TripViews.chips(timetable, dropOff.trip, open.ends))
                 .put("fare", TripViews.fare(timetable, dropOff.trip));
         if (bus != null) {
             long gain = arriveBy ? dropOff.leaveAt - bus.departure() : bus.arrival() - dropOff.arrive();

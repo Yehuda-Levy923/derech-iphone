@@ -79,6 +79,7 @@ final class RideStep {
             RideStep step = new RideStep();
             step.headline = "Walk " + Names.formatMinutes(Math.max(60, last.seconds()));
             step.detail = "to " + name + ", " + Names.formatDistance(last.metres);
+            step.warning = Footpaths.isGuess(timetable, last, ends) ? RideGuide.GUESSED_WALK : null;
             step.next = "You'd be there at " + IsraelTime.formatTime(times.to + last.seconds());
             step.mapPoints = new int[] {rides.get(rides.size() - 1).toStop};
             step.mapEnd = new double[] {ends[2], ends[3]};

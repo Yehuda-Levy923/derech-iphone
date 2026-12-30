@@ -77,6 +77,9 @@ final class Search {
     /** @param changed whether something other than the time is different now */
     void run(boolean changed) {
         nextBestTime = null;
+        if (changed) {
+            foundAt[Planner.CHEAP] = 0;
+        }
         if (aim == Planner.CHEAP) {
             if (!changed && isCheapestRecent()) {
                 return;
@@ -170,6 +173,7 @@ final class Search {
         long now = Live.now();
         return cheapest != null
                 && now - foundAt[Planner.CHEAP] < CHEAP_KEPT_SECONDS
+                && !Footpaths.isOutdated(timetable, cheapest, ends())
                 && (!isNear()
                         || cheapest.departure() > now && Planner.isUpToDate(cheapest, Live.trips(timetable)));
     }
@@ -191,8 +195,8 @@ final class Search {
         return codes;
     }
 
-    List<int[]> unknownWalks() {
-        return Footpaths.unknownWalks(timetable, trips.subList(0, Math.min(4, trips.size())), 6);
+    List<Footpaths.Unknown> unknownWalks() {
+        return Footpaths.unknownWalks(timetable, trips.subList(0, Math.min(4, trips.size())), ends(), false, 6);
     }
 
     void findTremps() {

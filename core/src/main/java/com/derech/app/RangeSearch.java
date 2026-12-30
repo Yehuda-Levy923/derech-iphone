@@ -93,8 +93,8 @@ final class RangeSearch implements BestTimeSearch {
     }
 
     @Override
-    public List<int[]> unknownWalks() {
-        return Footpaths.unknownWalks(timetable, trips().subList(0, Math.min(4, trips().size())), 6);
+    public List<Footpaths.Unknown> unknownWalks() {
+        return Footpaths.unknownWalks(timetable, trips().subList(0, Math.min(4, trips().size())), ends, false, 6);
     }
 
     private List<Trip> trips() {

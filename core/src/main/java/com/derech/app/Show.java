@@ -44,22 +44,18 @@ final class Show {
                 + IsraelTime.formatTime(at);
     }
 
-    /** Walking minutes to nearby places, or the distance to others. Null if it is unknown or far away. */
-    static String distance(int metres) {
-        return metres < 0 || metres >= 20000
-                ? null
-                : metres <= 3000
-                        ? Names.formatMinutes(Math.max(60, (long) (metres / Settings.speed()))) + " walk"
-                        : Names.formatDistance(metres);
+    /** Walking minutes, marked with "~" if they are only a guess from the straight line. */
+    static String walk(long seconds, boolean isGuess) {
+        return (isGuess ? "~" : "") + Names.formatMinutes(Math.max(60, seconds));
     }
 
-    static int metresTo(Timetable timetable, int stop, double[] here) {
-        return here == null
-                ? -1
-                : (int) (Math.hypot(
-                                timetable.stopX[stop] - Timetable.toX(here[1]),
-                                timetable.stopY[stop] - Timetable.toY(here[0]))
-                        * Planner.DETOUR);
+    /** Walking minutes to nearby places, or the distance to others. Null if it is unknown or far away. */
+    static String distance(Walk walk) {
+        return walk == null || walk.metres >= 20000
+                ? null
+                : walk.metres <= 3000
+                        ? walk((long) (walk.metres / Settings.speed()), walk.isGuess) + " walk"
+                        : Names.formatDistance(walk.metres);
     }
 
     /** What identifies one bus on one day. */
@@ -105,7 +101,7 @@ final class Show {
                 .put("badge", badge(timetable, board.line.route))
                 .put("to", board.destination(timetable))
                 .put("stop", stop(timetable, board.stop))
-                .put("distance", distance(board.metres))
+                .put("distance", distance(board.walk))
                 .put("departures", departures);
     }
 
@@ -116,14 +112,14 @@ final class Show {
         for (int i = 0; i < next.departures.size(); i++) {
             Json departure = departure(timetable, next.departures.get(i), now);
             if (next.line != null) {
-                departure.put("distance", distance(next.metresToStops.get(i)));
+                departure.put("distance", distance(next.walksToStops.get(i)));
             }
             departures.add(departure);
         }
         Json json = Json.object()
                 .put("title", next.title)
                 .put("subtitle", next.subtitle)
-                .put("distance", distance(next.metres))
+                .put("distance", distance(next.walk))
                 .put("departures", departures);
         if (next.line == null) {
             return json.put("stop", stop(timetable, next.stop));

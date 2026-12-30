@@ -43,7 +43,16 @@ export async function update() {
 }
 
 export const freshPositions = () => run('positions');
-export const freshWalks = pairs => get('footpaths') && pairs?.length ? run('walks', pairs) : Promise.resolve(false);
+export const freshWalks = unknown => get('footpaths') && unknown?.length ? run('walks', unknown) : Promise.resolve(false);
+
+/** Measures the real walks around places, as latitude and longitude. Answers whether any are new. */
+export const measureWalks = async places => get('footpaths') && run('measureWalks', places).catch(() => false);
+
+/** Waits for {@link measureWalks}, but not for long. What comes later is used once it is there. */
+export const inTime = walks => Promise.race([walks, new Promise(done => setTimeout(done, 6000, false))]);
+
+export const forgetPlaces = () => run('forgetPlaces');
+export const walkServer = () => run('walkServer');
 
 /**
  * Shows an answer straight away, then again with fresh live times.

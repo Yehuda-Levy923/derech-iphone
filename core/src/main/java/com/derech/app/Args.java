@@ -45,7 +45,18 @@ final class Args {
 
     /** A latitude and longitude, or null. */
     double[] point(String key) {
-        Object value = JsonReader.path(root, key);
+        return point(JsonReader.path(root, key));
+    }
+
+    List<double[]> points(String key) {
+        List<double[]> points = new ArrayList<>();
+        for (Object point : (List<?>) JsonReader.path(root, key)) {
+            points.add(point(point));
+        }
+        return points;
+    }
+
+    private static double[] point(Object value) {
         if (!(value instanceof List) || ((List<?>) value).size() < 2) {
             return null;
         }

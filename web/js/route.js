@@ -1,6 +1,6 @@
 // The first screen, and the results of a search.
 import { h, replace, stop, chips, mark, button, icon, segments, choose, sheetClosed } from './ui.js';
-import { ask, askLive, now, freshPositions, freshWalks, useSettings } from './core.js';
+import { ask, askLive, now, freshPositions, freshWalks, measureWalks, inTime, useSettings } from './core.js';
 import * as store from './store.js';
 import * as location from './location.js';
 import { placeFinder, choosePlace, placeName, pointOf, HERE, boardRow } from './places.js';
@@ -38,6 +38,7 @@ let ends = null;
 let turn = 0;
 let searchedAt = 0;
 let busy = false;
+let checkingWalks = false; // until real walks can't come any more, a guess isn't worth a warning
 let finder = null;
 let resultsList = null;
 let aimRow = null;
@@ -61,7 +62,7 @@ export const isIdle = () => !to;
 const chosenAim = () => aim === null ? usualAim() : aimOf(aim);
 
 /** Everything set that changes which routes are found. */
-const searchSettings = () => JSON.stringify(['walk', 'pace', 'change', 'trains', 'discount', 'aim'].map(store.get));
+const searchSettings = () => JSON.stringify(['walk', 'pace', 'change', 'trains', 'discount', 'aim', 'footpaths'].map(store.get));
 
 export function refresh() {
   if (!to) return renderStrip();
@@ -124,6 +125,7 @@ async function loadLastWay() {
   const start = store.get('homeFrom') || store.get('lastPlace');
   if (!start) return;
   lastWayAt = now();
+  await inTime(measureWalks([[start.lat, start.lon], [home.lat, home.lon]]));
   lastWay = await ask('lastWayHome', { from: [start.lat, start.lon], home: [home.lat, home.lon], name: home.name.toLowerCase() === 'home' ? 'home' : home.name });
   if (!to) drawStrip();
 }
@@ -241,6 +243,7 @@ async function search(fresh) {
   busy = true;
   if (fresh) {
     results = null;
+    checkingWalks = store.get('footpaths');
     message = working();
     if ((from.here || to.here) && !location.recent(120)) message = 'Finding where you are…';
     renderResults();
@@ -276,16 +279,19 @@ async function search(fresh) {
     renderResults();
   };
   try {
+    const measured = measureWalks([start, goal]);
     let found = await ask('search', { ...asked, again: !fresh });
     if (!current()) return;
     if (fresh) await show(false);
-    if (near) {
-      if (await freshPositions()) found = await searchAgain(current, found);
-      if (!current()) return;
-      await show(false);
-    }
+    const hasNewTimes = near && await freshPositions();
+    const hasNewWalks = await inTime(measured);
+    if (hasNewTimes || hasNewWalks) found = await searchAgain(current, found, hasNewWalks);
+    if (!current()) return;
+    if (near || hasNewWalks) await show(false);
     await finish(used, current, show);
-    if (current() && await freshWalks(found.walks)) {
+    if (!current()) return;
+    const hasLateWalks = !hasNewWalks && await measured;
+    if (current() && await freshWalks(found.walks) || hasLateWalks) {
       await searchAgain(current, found, true);
       await finish(used, current, show);
     }
@@ -295,7 +301,7 @@ async function search(fresh) {
     renderResults();
   } finally {
     if (current()) {
-      busy = false;
+      busy = checkingWalks = false;
       renderResults();
     }
   }
@@ -332,18 +338,23 @@ async function searchRange(start, goal, current) {
     return answer;
   };
   try {
+    const measured = measureWalks([start, goal]);
     // Buses that already run may be late. A slow connection shouldn't hold up the rest.
     await Promise.race([freshPositions(), new Promise(done => setTimeout(done, 1500))]);
+    // Comparing a whole day twice would take longer than waiting for the walks.
+    const hasNewWalks = await inTime(measured);
     if (!current()) return;
     const found = await find();
+    if (!found) return;
     // This takes a while to search again, so only once.
-    if (found && await freshWalks(found.walks) && current()) await find();
+    const hasLateWalks = !hasNewWalks && await measured;
+    if ((await freshWalks(found.walks) || hasLateWalks) && current()) await find();
   } catch (error) {
     if (!current()) return;
     message = `Something went wrong: ${error.message}`;
   } finally {
     if (current()) {
-      busy = false;
+      busy = checkingWalks = false;
       renderResults();
     }
   }
@@ -484,12 +495,17 @@ function drawAims() {
   })];
 }
 
+/** Said only once no real walk can come any more. A walk that is too short means a missed bus. */
+const walkWarning = isGuess => isGuess && !checkingWalks
+  && h('div.pad.warn.medium', { style: 'font-size:15px;padding-bottom:0' }, '~ is a straight-line guess. The real walk can be longer, so leave early.');
+
 function drawResults() {
   if (results.acrossDays) return drawAcrossDays(results.acrossDays);
   const [best, ...others] = results.results;
   if (!best) return null;
   return [
     results.notice && [h('div.pad.medium', { class: results.outdated ? 'bad' : 'warn', style: 'padding-bottom:0' }, results.notice), timetableButton()],
+    walkWarning(best.isGuess),
     topResult(best),
     best.rides > 0 && best.departure - now() < 7200 && h('button.button.main', { style: 'margin-top:0', onclick: () => startRide(best.id) }, 'Start ride'),
     results.tremps?.map(offer => h('button.block', { onclick: () => openTremp(offer) },
@@ -498,7 +514,8 @@ function drawResults() {
     others.length > 0 && h('div.section', null, mode === BEST_TIME ? 'At other times' : 'Other ways'),
     h('div.divided', null, others.map(otherResult)),
     best.rides > 0 && h('div.pad.muted', { style: 'font-size:13px' }, h('span.live', null, '● live'), '     ○ timetable only',
-      busy && RELAY && mode !== BEST_TIME ? '     Checking live buses…' : results.problem && h('div', null, results.problem)),
+      !checkingWalks && others.some(trip => trip.isGuess) && '     ~ straight-line guess',
+      checkingWalks ? '     Checking the walks…' : busy && RELAY && mode !== BEST_TIME ? '     Checking live buses…' : results.problem && h('div', null, results.problem)),
     (mode === LEAVE_NOW || mode === LEAVE_AT) && button('Later', () => {
       const last = Math.max(0, ...results.results.filter(trip => !trip.fewerRides && trip.rides).map(trip => trip.departure));
       if (!last) return;
@@ -516,10 +533,11 @@ function drawResults() {
 }
 
 /** The best time over several days: the time to leave, how it does on each day, and other times. */
-function drawAcrossDays({ leaveAt, arrive, average, price, usual, missed, days, others }) {
+function drawAcrossDays({ leaveAt, arrive, average, price, usual, missed, days, others, isGuess }) {
   const warn = text => text && h('div.warn', { style: 'margin-top:4px;font-size:15px' }, text);
   return [
     results.notice && [h('div.pad.medium.warn', { style: 'padding-bottom:0' }, results.notice), timetableButton()],
+    walkWarning(isGuess),
     h('div.result', null,
       h('div.row', { style: 'align-items:flex-end' },
         h('div', { style: 'flex:none' }, h('div.small.muted', null, 'leave'), h('div.leaving', null, leaveAt)),

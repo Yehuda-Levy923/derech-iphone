@@ -16,7 +16,7 @@ interface BestTimeSearch {
     /** Whether the live times are still those that the results were planned with. */
     boolean isUpToDate();
 
-    List<int[]> unknownWalks();
+    List<Footpaths.Unknown> unknownWalks();
 
     /**
      * The results.

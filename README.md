@@ -34,13 +34,14 @@ It updates itself, and gets each night's new timetable when you open it.
 
 - Finds the fastest route with any number of changes, leaving now, leaving later or arriving by a time.
 - Finds the best time to leave between two times or in a whole day, or one that suits several days, and says when waiting a little makes the trip shorter.
+- Uses the real way on foot to the first stop and from the last one, and says so when a walk is only a guess.
 - Says what each route costs, with free changes and discounts counted.
 - One tap switches between the fastest, cheapest and easiest route, the fewest changes, the least walking and the lowest chance of missing a bus.
 - Follows your ride and tells you when to leave, when the bus is coming and when to get off. If you miss a change, it finds a new route.
 - Shows live buses on a map, and the next departures at any stop.
 - Finds the last way home before Shabbat, holidays and the end of the day.
 
-Routes are calculated on the phone. There is no account and no tracking.
+Routes are calculated on the phone. There is no account and no tracking. To measure walks, the start and destination are sent to the walking server below. You can turn that off in the settings.
 
 It's a web app, so some things the Android version does aren't possible: alerts only work while Derech is open with the screen on, there's no vibration and no widget, and trains often show timetable times only.
 
@@ -67,7 +68,7 @@ node test/smoke.mjs                   # finds a real trip with it
 - Timetable: [Ministry of Transport](https://gtfs.mot.gov.il/), with [Mobility Database](https://mobilitydatabase.org) as a backup
 - Prices: the Ministry's fare files, checked against its [price list](https://bus.gov.il/FaresDistance)
 - Live positions: [Open Bus](https://open-bus-siri-requester.hasadna.org.il/) by Hasadna
-- Walking directions: the [OpenStreetMap routing server](https://routing.openstreetmap.de) run by FOSSGIS
+- Walks: the [OpenStreetMap routing server](https://routing.openstreetmap.de) run by FOSSGIS
 - Addresses: [Photon](https://photon.komoot.io) by komoot
 - Maps: © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors
 

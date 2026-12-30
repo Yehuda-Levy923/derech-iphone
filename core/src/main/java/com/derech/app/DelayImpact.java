@@ -25,6 +25,8 @@ final class DelayImpact {
     long arrivalIfMissed;
     // A faster way from here, or null.
     Trip better;
+    // Where the better way starts, or null if that is the bus the rider is on.
+    double[] start;
     // True if the better way only differs after the connection that fails.
     boolean nothingToDecide;
     String title = "";
@@ -151,6 +153,7 @@ final class DelayImpact {
             planner.setFreeUntil(Fares.freeUntilAfter(timetable, trip, leg));
             List<Trip> ways = planner.plan(start[0], start[1], ends[2], ends[3], now + 30, false, 1, null);
             other = ways.isEmpty() ? null : ways.get(0);
+            impact.start = start;
         }
         if (other != null && !Rerouter.continuesAs(trip, other) && !Rerouter.continuesAs(other, trip)) {
             other.aim = trip.aim;

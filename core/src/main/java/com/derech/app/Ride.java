@@ -9,6 +9,7 @@ import java.util.Set;
 final class Ride {
     // How long after its arrival time a ride is dropped.
     private static final long OVERDUE_SECONDS = 5400;
+    private static final int MEASURE_EVERY_SECONDS = 180;
 
     static Ride current;
 
@@ -48,6 +49,7 @@ final class Ride {
     private double speed = -1;
     private float bearing = -1;
     private boolean hasLocation;
+    private long measuredAt;
 
     private Ride(Timetable timetable, Trip trip, String destination, double[] ends) {
         this.timetable = timetable;
@@ -60,7 +62,7 @@ final class Ride {
         Ride ride = new Ride(timetable, open.trip, open.name, open.ends);
         ride.joinedOnBoard = onBoard;
         ride.riding = onBoard;
-        Footpaths.applyToTrip(timetable, Settings.options(), ride.trip);
+        ride.useNewWalks();
         if (!onBoard) {
             ride.skipFinished(false);
         }
@@ -237,7 +239,7 @@ final class Ride {
 
     void takeBetterWay() {
         if (impact != null && impact.better != null) {
-            follow(impact.better);
+            follow(impact.better, impact.start);
         }
     }
 
@@ -283,9 +285,16 @@ final class Ride {
         impact = null;
     }
 
-    /** Follows another trip from here on. */
-    private void follow(Trip replacement) {
+    /**
+     * Follows another trip from here on.
+     *
+     * @param start where it starts, or null if that is the bus the rider is on
+     */
+    private void follow(Trip replacement, double[] start) {
         trip = replacement;
+        if (start != null) {
+            ends = new double[] {start[0], start[1], ends[2], ends[3]};
+        }
         leg = 0;
         impact = null;
         lastWarning = null;
@@ -313,8 +322,40 @@ final class Ride {
         return codes;
     }
 
+    private void useNewWalks() {
+        Footpaths.applyToTrip(timetable, Settings.options(), trip, ends);
+    }
+
+    /**
+     * The places to measure the walks around: the destination, and where the rider sets out from.
+     *
+     * @param isLost whether to plan again from here straight away
+     */
+    List<double[]> placesToMeasure(boolean isLost) {
+        List<double[]> places = new ArrayList<>();
+        places.add(new double[] {ends[2], ends[3]});
+        if (riding && !isLost || leg >= trip.rides().size()) {
+            return places;
+        }
+        long now = Live.now();
+        // On the planned walk, its length says enough, and the server isn't asked again at every step.
+        boolean isOnTheWay = leg == 0 && (here == null || RideGuide.isOnPlannedWalk(timetable, trip, here, ends));
+        boolean isLeftBehind = isLost || now > timesOf(trip.rides().get(leg)).from + 30;
+        if (here != null && (isLeftBehind || leg == 0 && !isOnTheWay && trip.startStop < 0)) {
+            // Someone who goes there by car passes a new place every time.
+            if (isLost || DoorWalks.around(here) != null || Math.abs(now - measuredAt) >= MEASURE_EVERY_SECONDS) {
+                measuredAt = DoorWalks.around(here) == null ? now : measuredAt;
+                places.add(here);
+            }
+        } else if (isOnTheWay && trip.legs.get(0).walk && trip.startStop < 0) {
+            places.add(new double[] {ends[0], ends[1]});
+        }
+        return places;
+    }
+
     /** Looks for changes worth making after new live data. */
     void refresh() {
+        useNewWalks();
         boolean asked = connectionMissed;
         if (!reroute()) {
             if (asked) {
@@ -357,7 +398,7 @@ final class Ride {
         reroutedAt = now;
         ways.get(0).midway = !pastRides.isEmpty() || trip.midway;
         String line = Names.lineName(timetable, timetable.routeOf(ride.line));
-        follow(ways.get(0));
+        follow(ways.get(0), from);
         alert(
                 "New way: "
                         + (times.gone
@@ -406,7 +447,7 @@ final class Ride {
         }
         // The current ride stays the same, so the trip can be updated without asking.
         if (found.nothingToDecide) {
-            follow(found.better);
+            follow(found.better, found.start);
             lastWarning = found;
         }
     }
@@ -426,11 +467,7 @@ final class Ride {
         }
         trempCheckedAt = now;
         Trip.Leg ride = rides.get(leg);
-        long walk = here == null
-                ? 0
-                : RideGuide.walkSeconds(Settings.options(), RideGuide.metresBetween(here, new double[] {
-                    timetable.stopLat[ride.fromStop] / 1e6, timetable.stopLon[ride.fromStop] / 1e6
-                }));
+        long walk = here == null ? 0 : (long) (Walk.to(timetable, here, ride.fromStop).metres / Settings.speed());
         if (walk > 1800) {
             return;
         }
@@ -558,7 +595,9 @@ final class Ride {
                 && now < times.from
                 && alertsGiven.add("leave")
                 && !confirmedOnBoard) {
-            alert("Time to leave for the " + line, guide.detail);
+            alert(
+                    "Time to leave for the " + line,
+                    guide.detail + (guide.isWalkGuessed ? ". " + RideGuide.GUESSED_WALK : ""));
         }
         if (guide.kind == RideGuide.IN_CAR) {
             if (metresFromStop(ride.fromStop) < 1500 && alertsGiven.add("car")) {
@@ -689,6 +728,7 @@ final class Ride {
                 .put("detail", guide.detail)
                 .put("next", guide.next)
                 .put("warning", guide.warning)
+                .put("walkWarning", guide.isWalkGuessed ? RideGuide.GUESSED_WALK : null)
                 .put("act", act)
                 .put("badge", bus(guide.bus))
                 .put("live", guide.live)

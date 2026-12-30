@@ -1,6 +1,6 @@
 // On a bus already, in someone's car, or hitchhiking.
 import { h, replace, stop, badge, chips, button, section, segments, page, open, input, icon, openSheet, share, closeSheet, back } from './ui.js';
-import { ask, now, freshPositions } from './core.js';
+import { ask, now, freshPositions, measureWalks, inTime } from './core.js';
 import * as location from './location.js';
 import { placeFinder, choosePlace, placeName, pointOf } from './places.js';
 import { pickTime } from './time.js';
@@ -74,7 +74,9 @@ export function openAboard(goal) {
   async function go() {
     draw();
     replace(view.list, h('div.pad.medium', { style: 'font-size:18px' }, `Finding the best way on from the ${run.badge.text}…`));
-    const way = await ask('wayOn', { index: run.index, here: location.here(), to: await pointOf(to), name: to.name });
+    const goal = await pointOf(to);
+    if (goal) await inTime(measureWalks([goal]));
+    const way = await ask('wayOn', { index: run.index, here: location.here(), to: goal, name: to.name });
     if (!way) {
       message = `No way found to ${to.name} from that bus. Try another place, or another bus.`;
       to = null;
@@ -178,6 +180,8 @@ export function openLift({ from, to, ends, when, arriveBy }) {
     draw();
     if (!driver) return;
     const point = driver.here ? ends.slice(0, 2) : [driver.lat, driver.lon];
+    await inTime(measureWalks([ends.slice(0, 2), ends.slice(2)]));
+    if (mine !== turn) return;
     const found = await ask('lift', {
       from: ends.slice(0, 2), to: ends.slice(2), driver: point, when: time?.at || now(), arriveBy, detour: DETOURS[detour], name: to.name,
     });

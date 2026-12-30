@@ -1,7 +1,7 @@
 // Runs the route search away from the page, and downloads what it needs.
 import { RELAY } from '../js/config.js';
 
-const ROUTER = 'https://routing.openstreetmap.de/routed-foot/route/v1/driving/';
+const ROUTER = 'https://routing.openstreetmap.de/routed-foot/';
 const DATA = new URL('../data/', import.meta.url);
 const OFFLINE = 'no connection';
 const REST = 90;
@@ -13,7 +13,9 @@ let positionsRestUntil = 0;
 let snapshot = '';
 let problem = '';
 let delaysKeptAt = 0;
-let routerAskedAt = 0;
+const router = { nextAt: 0, restUntil: 0, failures: 0, answeredAt: 0, isOff: 0 };
+let measuring = 0;
+let measured = Promise.resolve();
 
 const seconds = () => Date.now() / 1000;
 const wait = ms => new Promise(done => setTimeout(done, ms));
@@ -65,7 +67,7 @@ async function loadTimetable() {
   const bytes = await packed.arrayBuffer();
   use('timetable', '', info.packed ? await unpack(bytes) : bytes);
   use('fares', '', await fares.arrayBuffer());
-  for (const kind of ['delays', 'paths']) {
+  for (const kind of ['delays', 'paths', 'doors']) {
     const kept = await stored(kind);
     if (kept) use(kind, '', await kept.arrayBuffer());
   }
@@ -148,19 +150,48 @@ function keepDelays() {
   store('delays', engine.keep('delays'));
 }
 
-/** Looks up the streets between pairs of stops. Answers whether any were found. */
-async function walks(pairs) {
+/**
+ * Asks the walking server, and waits for its turn: the server allows one request a second. Answers null if it can't
+ * work this one out. When it refuses or doesn't answer, it is left alone for a while.
+ */
+async function askRouter(request) {
+  if (Date.now() < router.restUntil) throw new Error('leaving the walking server alone');
+  const turn = Math.max(Date.now(), router.nextAt);
+  router.nextAt = turn + 1100;
+  await wait(turn - Date.now());
+  let response;
+  try {
+    response = await fetch(ROUTER + request, { signal: AbortSignal.timeout?.(8000) });
+  } catch (error) {
+    // Usually the phone's own connection, which can be back in a moment.
+    restRouter(20);
+    throw error;
+  }
+  if (!response.ok && response.status !== 400) {
+    restRouter(Math.max(response.headers.get('retry-after') || 0, [403, 429].includes(response.status) ? 900 : 120));
+    throw new Error(`the walking server answered ${response.status}`);
+  }
+  router.failures = 0;
+  router.answeredAt = seconds();
+  return response.ok ? response.arrayBuffer() : null;
+}
+
+function restRouter(length) {
+  router.failures++;
+  router.restUntil = Date.now() + length * 1000 * Math.min(8, router.failures);
+}
+
+const pointsOf = (places, digits) => places.map(([lat, lon]) => `${lon.toFixed(digits)},${lat.toFixed(digits)}`).join(';');
+
+/** Looks up the way on foot for each of these. Answers whether any were found. */
+async function walks(unknown) {
   let found = false;
-  for (const { stops, from, to } of pairs) {
-    await wait(Math.max(0, routerAskedAt + 1000 - Date.now()));
-    routerAskedAt = Date.now();
-    const points = [from, to].map(([lat, lon]) => `${lon.toFixed(6)},${lat.toFixed(6)}`).join(';');
+  for (const { about, from, to } of unknown) {
+    // The walks around a place matter more, as they decide which bus to take.
+    if (measuring) break;
     try {
-      const response = await fetch(`${ROUTER}${points}?overview=full&geometries=polyline&steps=false&alternatives=false`,
-        { signal: AbortSignal.timeout?.(10000) });
-      // 400 is how it says that there is no way.
-      if (!response.ok && response.status !== 400) break;
-      use('path', stops, response.ok ? await response.arrayBuffer() : new ArrayBuffer(0));
+      const answer = await askRouter(`route/v1/foot/${pointsOf([from, to], 6)}?overview=full&geometries=polyline&steps=false&alternatives=false`);
+      use('path', about, answer || new ArrayBuffer(0));
       found = true;
     } catch {
       break;
@@ -169,7 +200,33 @@ async function walks(pairs) {
   if (found) {
     ask('walksChanged');
     store('paths', engine.keep('paths'));
+    store('doors', engine.keep('doors'));
   }
+  return found;
+}
+
+/** Measures the walks to the stops around these places. Answers whether any are new. */
+async function measureWalks(places) {
+  const { isOff } = router;
+  let found = false;
+  ask('measureWalks', { places });
+  for (;;) {
+    const { points } = ask('nextWalks');
+    if (!points || router.isOff !== isOff) break;
+    try {
+      const answer = await askRouter(`table/v1/foot/${pointsOf(points, 5)}?sources=0&annotations=distance&generate_hints=false`);
+      if (router.isOff !== isOff) break;
+      if (answer) {
+        use('doorWalks', '', answer);
+        found = true;
+      } else if (!ask('tooManyWalks').again) {
+        break;
+      }
+    } catch {
+      break;
+    }
+  }
+  if (found) store('doors', engine.keep('doors'));
   return found;
 }
 
@@ -194,6 +251,19 @@ const jobs = {
   },
   positions,
   walks,
+  // One at a time.
+  measureWalks(places) {
+    measuring++;
+    const mine = measured.then(() => measureWalks(places)).finally(() => { measuring--; });
+    measured = mine.catch(() => {});
+    return mine;
+  },
+  async forgetPlaces() {
+    router.isOff++;
+    await files.delete(new URL('doors', DATA));
+    use('doors', '', new ArrayBuffer(0));
+  },
+  walkServer: () => ({ answeredAt: router.answeredAt, isResting: Date.now() < router.restUntil }),
 };
 
 onmessage = async ({ data: { id, job, question, args } }) => {

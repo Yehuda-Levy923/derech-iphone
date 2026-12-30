@@ -12,10 +12,10 @@ final class NextDepartures {
     String title;
     String subtitle = "";
     // Distance from the user, or -1 if unknown.
-    int metres = -1;
+    Walk walk;
     final List<Lines.Departure> departures = new ArrayList<>();
-    // For a line, the distance to the stop of each departure.
-    final List<Integer> metresToStops = new ArrayList<>();
+    // For a line, the walk to the stop of each departure.
+    final List<Walk> walksToStops = new ArrayList<>();
 
     private static Map<Long, Long> arrivalsByTrip(Timetable timetable, List<LiveFeed.Eta> arrivals, int stop) {
         return arrivals == null || arrivals.isEmpty()
@@ -31,10 +31,7 @@ final class NextDepartures {
         next.stop = stop;
         next.title = Names.stopName(timetable, stop);
         if (here != null) {
-            next.metres = (int) (Math.hypot(
-                            timetable.stopX[stop] - Timetable.toX(here[1]),
-                            timetable.stopY[stop] - Timetable.toY(here[0]))
-                    * Planner.DETOUR);
+            next.walk = Walk.to(timetable, here, stop);
         }
         List<Integer> seen = new ArrayList<>();
         // Show where most of the next buses go, to tell apart the two sides of a street.
@@ -109,13 +106,12 @@ final class NextDepartures {
             }
             if (departure != null) {
                 next.departures.add(departure);
-                next.metresToStops.add(
-                        (int) (Math.hypot(timetable.stopX[best] - x, timetable.stopY[best] - y) * Planner.DETOUR));
+                next.walksToStops.add(Walk.to(timetable, here, best));
             }
         }
         if (next.departures.size() == 2 && next.departures.get(1).expected < next.departures.get(0).expected) {
             next.departures.add(next.departures.remove(0));
-            next.metresToStops.add(next.metresToStops.remove(0));
+            next.walksToStops.add(next.walksToStops.remove(0));
         }
         return next;
     }
