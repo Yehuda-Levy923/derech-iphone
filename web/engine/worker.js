@@ -14,6 +14,7 @@ let snapshot = '';
 let problem = '';
 let delaysKeptAt = 0;
 const router = { nextAt: 0, restUntil: 0, failures: 0, answeredAt: 0, isOff: 0 };
+const trace = [];
 let measuring = 0;
 let measured = Promise.resolve();
 
@@ -160,13 +161,22 @@ async function askRouter(request) {
     const turn = Math.max(Date.now(), router.nextAt);
     router.nextAt = turn + 1100;
     await wait(turn - Date.now());
-    return fetch(ROUTER + request, { signal: AbortSignal.timeout?.(8000) });
+    const began = Date.now();
+    const note = result => trace.push(`${new Date(began).toISOString().slice(14, 21)} ${request.slice(0, 5)} ${result} ${Date.now() - began}ms`);
+    return fetch(ROUTER + request, { signal: AbortSignal.timeout?.(8000) }).then(
+      reply => { note(reply.status); return reply; },
+      error => { note(`${error.name} ${error.message} online=${navigator.onLine}`); throw error; });
   };
   let response;
   try {
     // A connection can drop for a moment, so one failure doesn't say much.
     response = await send().catch(error => error.name === 'TypeError' && navigator.onLine ? send() : Promise.reject(error));
   } catch (error) {
+    await wait(1100);
+    const began = Date.now();
+    await fetch(ROUTER + request, { mode: 'no-cors', cache: 'no-store' }).then(
+      reply => trace.push(`plain ${reply.type} ${Date.now() - began}ms`), failure => trace.push(`plain ${failure.message} ${Date.now() - began}ms`));
+    router.nextAt = Date.now() + 1100;
     restRouter(20);
     throw error;
   }
@@ -266,7 +276,7 @@ const jobs = {
     await files.delete(new URL('doors', DATA));
     use('doors', '', new ArrayBuffer(0));
   },
-  walkServer: () => ({ answeredAt: router.answeredAt, isResting: Date.now() < router.restUntil }),
+  walkServer: () => ({ answeredAt: router.answeredAt, isResting: Date.now() < router.restUntil, trace }),
 };
 
 onmessage = async ({ data: { id, job, question, args } }) => {
