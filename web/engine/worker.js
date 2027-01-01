@@ -5,6 +5,7 @@ const ROUTER = 'https://routing.openstreetmap.de/routed-foot/';
 const DATA = new URL('../data/', import.meta.url);
 const OFFLINE = 'no connection';
 const REST = 90;
+const PATIENCE = [4000, 6000, 10000];
 
 let engine;
 let files; // where downloads are kept
@@ -13,7 +14,7 @@ let positionsRestUntil = 0;
 let snapshot = '';
 let problem = '';
 let delaysKeptAt = 0;
-const router = { nextAt: 0, restUntil: 0, failures: 0, answeredAt: 0, isOff: 0 };
+const router = { turn: Promise.resolve(), nextAt: 0, restUntil: 0, failures: 0, answeredAt: 0, isOff: 0 };
 const trace = [];
 let measuring = 0;
 let measured = Promise.resolve();
@@ -151,34 +152,37 @@ function keepDelays() {
   store('delays', engine.keep('delays'));
 }
 
+/** The walking server allows one request a second, counted from when the last one really went out. */
+function routerTurn() {
+  router.turn = router.turn.then(async () => {
+    await wait(Math.max(0, router.nextAt - Date.now()));
+    router.nextAt = Date.now() + 1100;
+  });
+  return router.turn;
+}
+
 /**
- * Asks the walking server, and waits for its turn: the server allows one request a second. Answers null if it can't
- * work this one out. When it refuses or doesn't answer, it is left alone for a while.
+ * Asks the walking server. Answers null if it can't work this one out. Now and then it never answers a request, and
+ * then answers the same one at once, so that is tried again. When it refuses or stays silent, it is left alone for a while.
  */
 async function askRouter(request) {
   if (Date.now() < router.restUntil) throw new Error('leaving the walking server alone');
-  const send = async () => {
-    const turn = Math.max(Date.now(), router.nextAt);
-    router.nextAt = turn + 1100;
-    await wait(turn - Date.now());
+  let response, body;
+  for (const [tried, patience] of PATIENCE.entries()) {
+    await routerTurn();
     const began = Date.now();
     const note = result => trace.push(`${new Date(began).toISOString().slice(14, 21)} ${request.slice(0, 5)} ${result} ${Date.now() - began}ms`);
-    return fetch(ROUTER + request, { signal: AbortSignal.timeout?.(8000) }).then(
-      reply => { note(reply.status); return reply; },
-      error => { note(`${error.name} ${error.message} online=${navigator.onLine}`); throw error; });
-  };
-  let response;
-  try {
-    // A connection can drop for a moment, so one failure doesn't say much.
-    response = await send().catch(error => error.name === 'TypeError' && navigator.onLine ? send() : Promise.reject(error));
-  } catch (error) {
-    await wait(1100);
-    const began = Date.now();
-    await fetch(ROUTER + request, { mode: 'no-cors', cache: 'no-store' }).then(
-      reply => trace.push(`plain ${reply.type} ${Date.now() - began}ms`), failure => trace.push(`plain ${failure.message} ${Date.now() - began}ms`));
-    router.nextAt = Date.now() + 1100;
-    restRouter(20);
-    throw error;
+    try {
+      response = await fetch(ROUTER + request, { signal: AbortSignal.timeout?.(patience) });
+      body = response.ok ? await response.arrayBuffer() : null;
+      note(response.status);
+      break;
+    } catch (error) {
+      note(error.name);
+      if (navigator.onLine && tried < PATIENCE.length - 1) continue;
+      restRouter(20);
+      throw error;
+    }
   }
   if (!response.ok && response.status !== 400) {
     restRouter(Math.max(response.headers.get('retry-after') || 0, [403, 429].includes(response.status) ? 900 : 120));
@@ -186,7 +190,7 @@ async function askRouter(request) {
   }
   router.failures = 0;
   router.answeredAt = seconds();
-  return response.ok ? response.arrayBuffer() : null;
+  return body;
 }
 
 function restRouter(length) {
