@@ -1,5 +1,5 @@
 // Following a ride: what to do now, and alerts when it's time to leave, get on and get off.
-import { h, replace, badge, mark, button, icon, open, page, back, top, toast } from './ui.js';
+import { h, replace, badge, mark, button, icon, open, page, back, backTo, toast } from './ui.js';
 import { ask, now, freshPositions, measureWalks, inTime } from './core.js';
 import * as store from './store.js';
 import * as location from './location.js';
@@ -32,7 +32,7 @@ const place = () => {
   const found = location.recent(90);
   return {
     here: found ? [found.lat, found.lon] : undefined, speed: found?.speed ?? -1, bearing: found?.bearing ?? -1,
-    hasLocation: !location.isDenied() && !!location.recent(600),
+    hasLocation: !location.isDenied() && !!location.recent(600), isLooking: location.isLooking(),
   };
 };
 
@@ -167,7 +167,7 @@ function letSleep() {
 }
 
 function showRide() {
-  if (screen && top() === screen) return;
+  if (screen?.element.isConnected) return backTo(screen, () => screen.toNow());
   const main = page('Your ride', h('button.icon.accent', { style: 'width:auto;padding:0 12px;font-size:16px;font-weight:500', onclick: endRide }, 'End ride'));
   const content = h('div');
   const map = new TileMap({ height: 340 });
@@ -255,15 +255,35 @@ function showRide() {
       view.canMiss && ['I missed it', missed],
       view.canGetLift && ['I got a ride', gotLift],
       view.riding && ['I got off', () => tell('gotOff')],
+      view.canAddLift && ["I'm getting a ride", addLift],
+      view.canGetIn && ["I'm in the car", () => tell('gotIn')],
+      view.canGetOut && ['I got out', () => tell('gotOut')],
+      view.canGoWithoutCar && ['No ride after all', goWithoutCar],
       ['All the steps', () => openTrip(view.trip)],
     ].filter(Boolean);
+  }
+
+  async function goWithoutCar() {
+    toast('Looking for the best way by bus…');
+    await measureAround(true);
+    tell('goWithoutCar');
+  }
+
+  /** A ride after the bus that the user is on. */
+  async function addLift() {
+    const bus = await ask('rideBus');
+    if (bus) planLift(bus.from, bus);
   }
 
   async function gotLift() {
     const found = await location.locate();
     if (!found) return toast('Still finding where you are');
+    planLift([found.lat, found.lon], null);
+  }
+
+  function planLift(start, bus) {
     const goal = view.end;
-    openLift({ from: HERE, to: { name: view.name, lat: goal[0], lon: goal[1] }, ends: [found.lat, found.lon, ...goal], when: null, arriveBy: false, isNewDriver: true });
+    openLift({ from: HERE, to: { name: view.name, lat: goal[0], lon: goal[1] }, ends: [...start, ...goal], when: null, arriveBy: false, isNewDriver: true, bus });
   }
 
   function toNow() {

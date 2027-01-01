@@ -18,60 +18,25 @@ final class Rerouter {
             double[] to,
             long now) {
         Trip.Leg current = trip.legs.get(legIndex);
-        int pattern = timetable.linePattern[current.line];
-        int length = timetable.patternLength(pattern);
-        int delay = times.live && times.bus != null ? times.bus.delay : times.delay;
-        long midnight = IsraelTime.midnight(current.day);
-        IntList stops = new IntList(32);
-        IntList positions = new IntList(32);
-        for (int k = Math.max(current.board + 1, times.bus == null ? 0 : times.bus.passed + 1); k < length; k++) {
-            if ((timetable.patternFlags[timetable.patternStart[pattern] + k] & Timetable.DROPOFF) == 0
-                    || midnight + timetable.arrival(current.trip, k) + delay < now - 60) {
-                continue;
-            }
-            stops.add(timetable.stopAt(pattern, k));
-            positions.add(k);
-        }
-        if (stops.size == 0) {
+        StopsAhead ahead = StopsAhead.of(timetable, current, times, now);
+        if (ahead == null) {
             return null;
-        }
-        long[] arrivals = new long[stops.size];
-        for (int k = 0; k < stops.size; k++) {
-            arrivals[k] = Math.max(now, midnight + timetable.arrival(current.trip, positions.items[k]) + delay);
         }
         Planner planner = Planner.withUsualDelays(timetable, options, liveTrips, now);
         if (options.aim == Planner.CHEAP) {
-            planner.seedPrices = pricesSoFar(timetable, trip, legIndex, stops);
+            planner.seedPrices = pricesSoFar(timetable, trip, legIndex, ahead.stops);
         }
-        Trip onward = planner.onward(stops.trim(), arrivals, to[0], to[1], options.changeSeconds);
+        Trip onward = planner.onward(ahead.stops, ahead.times, to[0], to[1], options.changeSeconds);
         if (onward == null) {
             return null;
         }
-        int chosen = 0;
-        while (chosen < stops.size - 1
-                && (stops.items[chosen] != onward.startStop || arrivals[chosen] != onward.startTime)) {
-            chosen++;
-        }
-        Trip.Leg first = new Trip.Leg();
-        first.line = current.line;
-        first.trip = current.trip;
-        first.day = current.day;
-        first.board = current.board;
-        first.alight = positions.items[chosen];
-        first.delay = delay;
-        first.live = times.live;
-        first.fromStop = current.fromStop;
-        first.toStop = onward.startStop;
-        first.from = current.from;
-        first.to = onward.startTime;
-        onward.legs.add(0, first);
-        onward.startStop = -1;
+        ahead.addBusTo(onward);
         onward.midway = true;
         return onward;
     }
 
     /** What the rides up to each of these stops on the current bus cost. */
-    private static Fares.Price[] pricesSoFar(Timetable timetable, Trip trip, int legIndex, IntList stops) {
+    private static Fares.Price[] pricesSoFar(Timetable timetable, Trip trip, int legIndex, int[] stops) {
         Trip.Leg current = trip.legs.get(legIndex);
         Trip.Leg shortened = new Trip.Leg();
         shortened.line = current.line;
@@ -81,9 +46,9 @@ final class Rerouter {
         Trip soFar = new Trip();
         soFar.legs.addAll(trip.legs.subList(0, legIndex));
         soFar.legs.add(shortened);
-        Fares.Price[] prices = new Fares.Price[stops.size];
+        Fares.Price[] prices = new Fares.Price[stops.length];
         for (int i = 0; i < prices.length; i++) {
-            shortened.toStop = stops.items[i];
+            shortened.toStop = stops[i];
             prices[i] = Fares.priceOf(timetable, soFar, 0);
         }
         return prices;

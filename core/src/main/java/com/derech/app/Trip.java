@@ -24,6 +24,9 @@ final class Trip {
 
     static final class Leg {
         boolean walk;
+        /** The details of a ride in someone's car, or null. */
+        Car car;
+
         long from;
         long to;
         int fromStop = -1;
@@ -37,9 +40,71 @@ final class Trip {
         int delay;
         boolean live;
 
+        boolean isBus() {
+            return !walk && car == null;
+        }
+
         long seconds() {
             return to - from;
         }
+    }
+
+    /** A ride in someone's car. Its leg goes from -1 if that is where the trip starts, and to -1 at the destination. */
+    static final class Car {
+        /** Whether the driver sets off so as to be there when the user is, rather than at a fixed time. */
+        boolean isFlexible;
+        /** How long the driver needs to the place to meet, or 0 if they start together. */
+        int secondsToMeet;
+        /** Time added for traffic. */
+        int spareSeconds;
+    }
+
+    /** The trip before each car, and after the last one, as trips of their own. */
+    List<Trip> parts() {
+        List<Trip> parts = new ArrayList<>();
+        Trip part = new Trip();
+        part.aim = aim;
+        part.midway = midway;
+        for (Leg leg : legs) {
+            if (leg.car == null) {
+                part.legs.add(leg);
+                continue;
+            }
+            parts.add(part);
+            part = new Trip();
+            part.aim = aim;
+            part.startStop = leg.toStop;
+            part.startTime = leg.to + leg.car.spareSeconds;
+        }
+        parts.add(part);
+        return parts;
+    }
+
+    List<Leg> cars() {
+        List<Leg> cars = new ArrayList<>();
+        for (Leg leg : legs) {
+            if (leg.car != null) {
+                cars.add(leg);
+            }
+        }
+        return cars;
+    }
+
+    /** This trip with another way for one of its {@link #parts}. */
+    Trip withPart(int index, Trip part) {
+        List<Trip> parts = parts();
+        parts.set(index, part);
+        List<Leg> cars = cars();
+        Trip whole = new Trip();
+        whole.aim = aim;
+        whole.midway = midway || part.midway;
+        for (int i = 0; i < parts.size(); i++) {
+            whole.legs.addAll(parts.get(i).legs);
+            if (i < cars.size()) {
+                whole.legs.add(cars.get(i));
+            }
+        }
+        return whole;
     }
 
     /** A copy whose risks can be assessed separately. */
@@ -91,7 +156,8 @@ final class Trip {
     }
 
     long arrival() {
-        return legs.get(legs.size() - 1).to;
+        Leg last = legs.get(legs.size() - 1);
+        return last.to + (last.car == null ? 0 : last.car.spareSeconds);
     }
 
     long seconds() {
@@ -101,7 +167,7 @@ final class Trip {
     int rideCount() {
         int n = 0;
         for (Leg leg : legs) {
-            if (!leg.walk) {
+            if (leg.isBus()) {
                 n++;
             }
         }
@@ -148,7 +214,7 @@ final class Trip {
     List<Leg> rides() {
         List<Leg> rides = new ArrayList<>();
         for (Leg leg : legs) {
-            if (!leg.walk) {
+            if (leg.isBus()) {
                 rides.add(leg);
             }
         }

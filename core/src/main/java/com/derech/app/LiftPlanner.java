@@ -40,6 +40,8 @@ final class LiftPlanner {
     private final double[] driverGoal;
     private final double[] to;
     private final int detour;
+    /** Where the user can get off the bus they are on, or null if they aren't on one. */
+    private final StopsAhead aboard;
 
     private int[] fromStart;
     private int[] toGoal;
@@ -49,6 +51,8 @@ final class LiftPlanner {
     static final class Lift {
         /** The way to the car, or null to get in where the trip starts. */
         Trip before;
+
+        boolean isFlexible;
 
         int meetAt = -1;
         /** When to be there: some time before a car that won't wait, or else when the user arrives. */
@@ -66,6 +70,8 @@ final class LiftPlanner {
         /** The way on from there, or null if the ride goes all the way. */
         Trip trip;
 
+        private int spareSeconds;
+
         private long arrival;
 
         /** Not if the driver would come a long way to take the user the last bit after a bus. */
@@ -75,6 +81,36 @@ final class LiftPlanner {
 
         long arrive() {
             return trip == null ? arrival : trip.arrival();
+        }
+
+        /** The way to the car, the ride and the way on as one trip. */
+        Trip asTrip(int aim) {
+            Trip whole = new Trip();
+            whole.aim = aim;
+            if (before != null) {
+                whole.legs.addAll(before.legs);
+            }
+            Trip.Leg ride = new Trip.Leg();
+            ride.from = carAt;
+            ride.to = arriveAtStop;
+            ride.fromStop = meetAt;
+            ride.toStop = stop;
+            ride.car = new Trip.Car();
+            ride.car.isFlexible = isFlexible;
+            ride.car.secondsToMeet = (int) (driverLeaves == 0 ? 0 : carAt - driverLeaves);
+            ride.car.spareSeconds = spareSeconds;
+            whole.legs.add(ride);
+            if (trip != null) {
+                whole.legs.addAll(trip.legs);
+                Trip.Leg walk = trip.legs.get(0);
+                if (walk.walk && walk.from < ride.to) {
+                    // The car can use some of the time there is before the bus.
+                    long seconds = walk.seconds();
+                    walk.from = ride.to;
+                    walk.to = ride.to + seconds;
+                }
+            }
+            return whole;
         }
     }
 
@@ -90,10 +126,51 @@ final class LiftPlanner {
             double[] driverGoal,
             double[] to,
             int detour) {
+        this(
+                timetable,
+                planner,
+                from,
+                null,
+                startsTogether(from, driverStart) ? null : driverStart,
+                driverGoal,
+                to,
+                detour);
+    }
+
+    /** For someone who is on a bus and will get into the car later. */
+    LiftPlanner(
+            Timetable timetable,
+            Planner planner,
+            StopsAhead aboard,
+            double[] driverStart,
+            double[] driverGoal,
+            double[] to,
+            int detour) {
+        this(
+                timetable,
+                planner,
+                new double[] {timetable.stopLat[aboard.stops[0]] / 1e6, timetable.stopLon[aboard.stops[0]] / 1e6},
+                aboard,
+                driverStart,
+                driverGoal,
+                to,
+                detour);
+    }
+
+    private LiftPlanner(
+            Timetable timetable,
+            Planner planner,
+            double[] from,
+            StopsAhead aboard,
+            double[] driverStart,
+            double[] driverGoal,
+            double[] to,
+            int detour) {
         this.timetable = timetable;
         this.planner = planner;
         this.from = from;
-        this.driverStart = startsTogether(from, driverStart) ? null : driverStart;
+        this.aboard = aboard;
+        this.driverStart = driverStart;
         this.driverGoal = driverGoal;
         this.to = to;
         this.detour = detour;
@@ -172,6 +249,7 @@ final class LiftPlanner {
             lift.driverLeaves = leave;
             lift.driveSeconds = fromStart[lift.stop];
             lift.arriveAtStop = leave + lift.driveSeconds;
+            lift.spareSeconds = spareSeconds(lift.driveSeconds);
             lift.trip = trip;
             lift.detourSeconds = Math.max(0, fromStart[lift.stop] + toGoal[lift.stop] - directDrive);
             if (!found.isEmpty()
@@ -208,7 +286,8 @@ final class LiftPlanner {
         lift.driveSeconds = drive;
         lift.arriveAtStop = lift.leaveAt + drive;
         lift.detourSeconds = Math.max(0, drive + toEnd - directDrive);
-        lift.arrival = lift.arriveAtStop + spareSeconds(drive);
+        lift.spareSeconds = spareSeconds(drive);
+        lift.arrival = lift.arriveAtStop + lift.spareSeconds;
         return lift.leaveAt < now ? null : lift;
     }
 
@@ -281,7 +360,8 @@ final class LiftPlanner {
         private final int destinationToEnd = Roads.secondsAt(timetable, toGoal, to);
         private int shortestRide = SHORTEST_RIDE;
         private final int startToDoor = Roads.secondsAt(timetable, fromStart, from);
-        private final boolean isDoorOnTheWay = startToDoor + Roads.secondsAt(timetable, toGoal, from) <= longestWay;
+        private final boolean isDoorOnTheWay =
+                aboard == null && startToDoor + Roads.secondsAt(timetable, toGoal, from) <= longestWay;
         // When the user can get in at each stop, and last at the start of their trip.
         private final int[] joinedAt = new int[n + 1];
         // How far the driver has come by then.
@@ -301,11 +381,17 @@ final class LiftPlanner {
         }
 
         List<Lift> soonest(long until) {
-            return soonest(planner.arrivals(from[0], from[1], earliest, until));
+            return soonest(arrivals(until));
+        }
+
+        private long[] arrivals(long until) {
+            return aboard == null
+                    ? planner.arrivals(from[0], from[1], earliest, until)
+                    : planner.arrivals(aboard.stops, aboard.times, until);
         }
 
         List<Lift> soonestWithLongRide(long until) {
-            long[] there = planner.arrivals(from[0], from[1], earliest, until);
+            long[] there = arrivals(until);
             List<Lift> found = soonest(there);
             shortestRide = longRideSeconds();
             if (found.isEmpty() || found.get(0).driveSeconds >= shortestRide) {
@@ -499,6 +585,8 @@ final class LiftPlanner {
         private void getOut(Lift lift, Trip trip, int drive, int toEnd) {
             int way = lift.meetAt < 0 ? startToDoor : fromStart[lift.meetAt];
             lift.stop = trip == null ? -1 : trip.startStop;
+            lift.isFlexible = isFlexible;
+            lift.spareSeconds = spareSeconds(trip == null ? startToDestination : fromStart[lift.stop]);
             lift.trip = trip;
             lift.driveSeconds = drive;
             lift.arriveAtStop = lift.carAt + drive;
@@ -602,7 +690,7 @@ final class LiftPlanner {
 
             Lift best() {
                 Trip before = stops.size == 0 ? null : wayTo(stops.trim());
-                if (before != null && before.rideCount() > 0) {
+                if (before != null && before.rideCount() > (aboard == null ? 0 : 1)) {
                     meetOnTheWay(before);
                 }
                 if (before == null && atDoor == 0) {
@@ -624,18 +712,27 @@ final class LiftPlanner {
                 int drive = fromStart[lift.meetAt];
                 lift.carAt = isFlexible ? Math.max(before.arrival(), carAt(drive)) : carAt(drive);
                 lift.meetBy = isFlexible ? before.arrival() : latest[lift.meetAt];
-                lift.leaveAt = before.departure();
+                lift.leaveAt = aboard == null ? before.departure() : earliest;
                 lift.driverLeaves = lift.carAt - drive;
                 return lift;
             }
 
-            /** The way to the stop that lets the user leave last. */
+            /** The way to the stop that lets the user leave last, or the easiest one from a bus. */
             private Trip wayTo(int[] stops) {
                 long[] goals = new long[stops.length];
                 long[] times = new long[stops.length];
+                int[] costs = new int[stops.length];
                 for (int i = 0; i < stops.length; i++) {
                     times[i] = latest[stops[i]];
-                    goals[i] = times[i] - cost[stops[i]];
+                    costs[i] = cost[stops[i]];
+                    goals[i] = times[i] - costs[i];
+                }
+                if (aboard != null) {
+                    Trip way = planner.easiestTo(aboard.stops, aboard.times, stops, times, costs);
+                    if (way != null) {
+                        aboard.addBusTo(way);
+                    }
+                    return way;
                 }
                 Trip way = planner.latestTo(stops, goals, times, from[0], from[1], earliest);
                 return way != null ? way : planner.latestTo(stops, times, times, from[0], from[1], earliest);

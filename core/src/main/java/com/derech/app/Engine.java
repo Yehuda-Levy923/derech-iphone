@@ -77,6 +77,7 @@ public final class Engine {
         bestTimeSearch = null;
         shownBestTime = null;
         TripViews.clear();
+        RoadViews.clear();
         Live.reset();
     }
 
@@ -273,8 +274,15 @@ public final class Engine {
                 TripViews.Open on =
                         road.wayOn(args.number("index", 0), here, args.point("to"), args.text("name"));
                 return on == null ? null : Json.object().put("trip", on.id);
+            case "pickBus":
+                return road.pickBus(args.number("index", 0));
+            case "rideBus":
+                Trip.Leg bus = Ride.current == null ? null : Ride.current.bus();
+                return bus == null ? null : road.keepBus(bus, Ride.current.isMidway());
             case "lift":
                 return road.lift(args);
+            case "liftTremps":
+                return road.liftTremps();
             case "lastWayHome":
                 return road.lastWayHome(args.point("from"), args.point("home"), args.text("name"));
             case "openTrip":
@@ -295,7 +303,7 @@ public final class Engine {
                 .put("walks", walks(search.unknownWalks()));
     }
 
-    private static Json walks(List<Footpaths.Unknown> unknown) {
+    static Json walks(List<Footpaths.Unknown> unknown) {
         Json walks = Json.array();
         for (Footpaths.Unknown walk : unknown) {
             walks.add(Json.object()
@@ -371,12 +379,7 @@ public final class Engine {
                                 "changed",
                                 TripViews.loadAlternative(timetable, open, args.number("leg", 0), Live.now()));
             case "onward":
-                Trip way = TripViews.onward(timetable, open, Live.now());
-                return way == null
-                        ? null
-                        : Json.object()
-                                .put("trip", TripViews.open(way, open.ends, open.name).id)
-                                .put("text", Rerouter.describe(timetable, way, true));
+                return TripViews.onward(timetable, open, Live.now());
             case "share":
                 return Json.object().put("text", TripViews.share(timetable, open));
             case "startRide":
@@ -410,6 +413,15 @@ public final class Engine {
                 break;
             case "gotOff":
                 ride.left();
+                break;
+            case "gotIn":
+                ride.gotIn();
+                break;
+            case "gotOut":
+                ride.gotOut();
+                break;
+            case "goWithoutCar":
+                ride.goWithoutCar();
                 break;
             case "takeBetterWay":
                 ride.takeBetterWay();

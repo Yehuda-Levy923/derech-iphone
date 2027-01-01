@@ -27,6 +27,21 @@ final class TripCodec {
                         .append(stopCode(timetable, leg.fromStop))
                         .append(' ')
                         .append(stopCode(timetable, leg.toStop));
+            } else if (leg.car != null) {
+                text.append("c ")
+                        .append(leg.from)
+                        .append(' ')
+                        .append(leg.to)
+                        .append(' ')
+                        .append(stopCode(timetable, leg.fromStop))
+                        .append(' ')
+                        .append(stopCode(timetable, leg.toStop))
+                        .append(' ')
+                        .append(leg.car.isFlexible ? 1 : 0)
+                        .append(' ')
+                        .append(leg.car.secondsToMeet)
+                        .append(' ')
+                        .append(leg.car.spareSeconds);
             } else {
                 text.append("r ")
                         .append(timetable.routeNumber[timetable.routeOf(leg.line)])
@@ -86,6 +101,15 @@ final class TripCodec {
                     leg.to = Long.parseLong(fields[3]);
                     leg.fromStop = stopByCode(timetable, Integer.parseInt(fields[4]));
                     leg.toStop = stopByCode(timetable, Integer.parseInt(fields[5]));
+                } else if (fields[0].equals("c")) {
+                    leg.from = Long.parseLong(fields[1]);
+                    leg.to = Long.parseLong(fields[2]);
+                    leg.fromStop = stopByCode(timetable, Integer.parseInt(fields[3]));
+                    leg.toStop = stopByCode(timetable, Integer.parseInt(fields[4]));
+                    leg.car = new Trip.Car();
+                    leg.car.isFlexible = fields[5].equals("1");
+                    leg.car.secondsToMeet = Integer.parseInt(fields[6]);
+                    leg.car.spareSeconds = Integer.parseInt(fields[7]);
                 } else {
                     long[] match = LiveFeed.matchDeparture(
                             timetable,

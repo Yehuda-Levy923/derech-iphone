@@ -60,6 +60,8 @@ final class Planner {
     // How many feeder buses to try per transfer in a backward search.
     static final int MAX_FEEDERS = 6;
     private static final int REMOVED = -2;
+    // How many more buses to take to where a driver waits.
+    private static final int MOST_RIDES_TO_MEET = 4;
     // The longest way to offer walking for all of it, in metres.
     static final int MOST_WALKING = 4000;
 
@@ -2659,6 +2661,33 @@ final class Planner {
         Arrays.fill(egressSeconds, -1);
         remaining = new int[timetable.stopCount()];
         search(Timetable.toX(lon), Timetable.toY(lat), toPlannerTime(from), toPlannerTime(until), 99);
+        return timesReached();
+    }
+
+    /** Like {@link #arrivals(double, double, long, long)}, for someone who can be at each of several stops at a time. */
+    long[] arrivals(int[] stops, long[] times, long until) {
+        backward = false;
+        Arrays.fill(egressSeconds, -1);
+        remaining = new int[timetable.stopCount()];
+        startSeeds = seedsFor(stops, times);
+        try {
+            search(0, 0, -INFINITY, toPlannerTime(until), 99);
+        } finally {
+            startSeeds = null;
+        }
+        return timesReached();
+    }
+
+    private int[] seedsFor(int[] stops, long[] times) {
+        int[] seeds = new int[stops.length * 2];
+        for (int i = 0; i < stops.length; i++) {
+            seeds[i * 2] = stops[i];
+            seeds[i * 2 + 1] = toPlannerTime(times[i]);
+        }
+        return seeds;
+    }
+
+    private long[] timesReached() {
         long[] times = new long[remaining.length];
         for (int stop = 0; stop < times.length; stop++) {
             int reached = Math.min(bestRide[stop], bestWalk[stop]);
@@ -2739,7 +2768,78 @@ final class Planner {
             for (int i = 0; i < stops.length; i++) {
                 arriveBy = stops[i] == chosen ? latest[i] : arriveBy;
             }
-            trip = toStop(x, y, chosen, leaveTime, toPlannerTime(arriveBy), best.rides);
+            trip = toStop(x, y, chosen, leaveTime, toPlannerTime(arriveBy), best.rides, false);
+        }
+        if (trip != null) {
+            trip.aim = options.aim;
+        }
+        return trip;
+    }
+
+    /**
+     * Finds the easiest way from any of several stops, each with its own time, to one of others that
+     * there is a latest time for. Each ride counts for some time, and so does the walk if there is no
+     * ride. Returns null if none of them can be reached.
+     *
+     * @param costs what speaks against each goal, in seconds
+     */
+    Trip easiestTo(int[] stops, long[] times, int[] goals, long[] latest, int[] costs) {
+        backward = false;
+        int[] seeds = seedsFor(stops, times);
+        int limit = 0;
+        for (long at : latest) {
+            limit = Math.max(limit, toPlannerTime(at) + 1);
+        }
+        int best = INFINITY;
+        int chosen = -1;
+        Trip onFoot = null;
+        int[] indexOf = new int[timetable.stopCount()];
+        Arrays.fill(indexOf, -1);
+        for (int i = 0; i < goals.length; i++) {
+            indexOf[goals[i]] = i;
+        }
+        for (int k = 0; k < stops.length; k++) {
+            walks.startAt(stops[k]);
+            while (walks.next()) {
+                int goal = indexOf[walks.stop];
+                int walk = walkSeconds[walks.metres];
+                if (goal >= 0 && times[k] + walk <= latest[goal] && costs[goal] + walk < best) {
+                    best = costs[goal] + walk;
+                    onFoot = new Trip();
+                    onFoot.startStop = stops[k];
+                    onFoot.startTime = times[k];
+                    onFoot.legs.add(walkLeg(walks.metres, times[k], times[k] + walk, stops[k], walks.stop));
+                }
+            }
+        }
+        int chosenRides = 0;
+        for (int rides = 1; rides <= MOST_RIDES_TO_MEET && rides * SMALL_CHANGE_COST < best; rides++) {
+            Arrays.fill(egressSeconds, -1);
+            remaining = new int[timetable.stopCount()];
+            startSeeds = seeds;
+            try {
+                // A walk after the last ride takes another round.
+                search(0, 0, -INFINITY, limit, rides + 1);
+            } finally {
+                startSeeds = null;
+            }
+            for (int i = 0; i < goals.length; i++) {
+                int cost = costs[i] + rides * SMALL_CHANGE_COST;
+                if (cost < best && Math.min(bestRide[goals[i]], bestWalk[goals[i]]) <= toPlannerTime(latest[i])) {
+                    best = cost;
+                    chosen = i;
+                    chosenRides = rides;
+                }
+            }
+        }
+        Trip trip = onFoot;
+        if (chosen >= 0) {
+            startSeeds = seeds;
+            try {
+                trip = toStop(0, 0, goals[chosen], -INFINITY, toPlannerTime(latest[chosen]), chosenRides + 1, true);
+            } finally {
+                startSeeds = null;
+            }
         }
         if (trip != null) {
             trip.aim = options.aim;
@@ -2767,7 +2867,7 @@ final class Planner {
     }
 
     /** Like {@link #earliestBoarding}, but to a stop rather than a point. */
-    private Trip toStop(int x, int y, int stop, int leaveTime, int arriveBy, int rides) {
+    private Trip toStop(int x, int y, int stop, int leaveTime, int arriveBy, int rides, boolean withFewestRides) {
         Arrays.fill(egressSeconds, -1);
         IntList around = walksFrom(stop);
         for (int i = 0; i < around.size; i += 2) {
@@ -2783,7 +2883,7 @@ final class Planner {
         if (hits.isEmpty()) {
             return null;
         }
-        Trip trip = buildTrip(hits.get(hits.size() - 1));
+        Trip trip = buildTrip(hits.get(withFewestRides ? 0 : hits.size() - 1));
         trip.legs.get(trip.legs.size() - 1).toStop = stop;
         return trip;
     }

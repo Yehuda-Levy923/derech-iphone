@@ -10,12 +10,22 @@ final class Ride {
     // How long after its arrival time a ride is dropped.
     private static final long OVERDUE_SECONDS = 5400;
     private static final int MEASURE_EVERY_SECONDS = 180;
+    // How much the time to meet has to change before the driver should hear of it.
+    private static final int NEWS_FOR_DRIVER_SECONDS = 300;
+    // An earlier bus after the car is only worth a change if it saves this much.
+    private static final int BETTER_BY_SECONDS = 180;
+    // Metres per second.
+    private static final int DRIVING_SPEED = 5;
+    static final String UNTIL_THE_CAR = " That's to where you meet the driver.";
 
     static Ride current;
 
     private final Timetable timetable;
     private Trip trip;
-    private String destination;
+    // The part of it that matters now, and the buses of that part.
+    private RideStage stage;
+    private Trip ride;
+    private final String destination;
     private double[] ends;
     private boolean joinedOnBoard;
     private boolean over;
@@ -41,6 +51,24 @@ final class Ride {
     private long lastMovedAt;
     private long estimatedDelayAt;
 
+    // How close the rider came to the stop to get off at since being told to, in metres.
+    private double nearestToStop = Double.MAX_VALUE;
+
+    private boolean isInCar;
+    private long inCarSince;
+    // When the rider last wasn't in anything that drives, on the way from the last bus to the driver.
+    private long drivingSince;
+    private boolean isWithoutCar;
+    private boolean wasDriverCalled;
+    // When the driver expects the rider, as last said.
+    private long driverToldAt;
+    private long carCheckedAt;
+    // When the rider will be where they meet the driver.
+    private long meetingAt;
+    // Driving times to where the rider gets out.
+    private int[] drivesOut;
+    private Trip.Leg drivesOutOf;
+
     private final Set<String> alertsGiven = new HashSet<>();
     private Json alerts = Json.array();
 
@@ -49,6 +77,8 @@ final class Ride {
     private double speed = -1;
     private float bearing = -1;
     private boolean hasLocation;
+    // The app was just opened or shown again, and the phone is still finding where it is.
+    private boolean isLooking;
     private long measuredAt;
 
     private Ride(Timetable timetable, Trip trip, String destination, double[] ends) {
@@ -62,6 +92,11 @@ final class Ride {
         Ride ride = new Ride(timetable, open.trip, open.name, open.ends);
         ride.joinedOnBoard = onBoard;
         ride.riding = onBoard;
+        Trip.Leg first = open.trip.legs.get(0);
+        // Someone who starts with the driver is about to get in, and not waiting for the car.
+        ride.isInCar = first.car != null && first.from <= Live.now() + 60;
+        ride.inCarSince = ride.isInCar ? Live.now() : 0;
+        ride.takeStage();
         ride.useNewWalks();
         if (!onBoard) {
             ride.skipFinished(false);
@@ -69,10 +104,18 @@ final class Ride {
         current = ride;
     }
 
+    /** Works out which part of the trip is next. */
+    private void takeStage() {
+        stage = RideStage.of(timetable, trip, ends, destination, isInCar);
+        ride = stage.ride;
+        isInCar = stage.isInCar;
+    }
+
     /** Starts at the first ride that isn't over yet. */
     private void skipFinished(boolean record) {
-        List<Trip.Leg> rides = trip.rides();
-        while (leg < rides.size() - 1
+        List<Trip.Leg> rides = ride.rides();
+        while (stage.car == null
+                && leg < rides.size() - 1
                 && RideGuide.legTimes(timetable, rides.get(leg), Live.feed(), null).to < Live.now()) {
             if (record) {
                 advance(0);
@@ -92,16 +135,30 @@ final class Ride {
                 .append(' ')
                 .append(confirmedOnBoard ? 1 : 0)
                 .append(' ')
-                .append(trip.startStop < 0 ? -1 : timetable.stopCode[trip.startStop])
+                .append(ride.startStop < 0 ? -1 : timetable.stopCode[ride.startStop])
                 .append(' ')
-                .append(trip.startTime)
+                .append(ride.startTime)
                 .append(' ')
-                .append(leg < trip.rides().size() ? trip.rides().get(leg).delay : 0)
+                .append(leg < ride.rides().size() ? ride.rides().get(leg).delay : 0)
                 .append(' ');
         for (String alert : alertsGiven) {
             text.append(alert).append(',');
         }
         text.append('\n').append(TripCodec.encode(timetable, trip, destination, ends).trim());
+        if (stage.car != null || stage.nextCar != null) {
+            text.append("\fc")
+                    .append(isInCar ? 1 : 0)
+                    .append(' ')
+                    .append(inCarSince)
+                    .append(' ')
+                    .append(wasDriverCalled ? 1 : 0)
+                    .append(' ')
+                    .append(driverToldAt)
+                    .append('\n');
+        }
+        if (lastWarning != null) {
+            text.append("\fi").append(lastWarning.saveNews()).append('\n');
+        }
         for (int i = 0; i <= pastRides.size(); i++) {
             PastRide past = i < pastRides.size() ? pastRides.get(i) : currentRide;
             if (past == null) {
@@ -136,15 +193,9 @@ final class Ride {
         }
         Ride ride = new Ride(timetable, saved.trip, saved.name, saved.ends);
         ride.restorePastRides(blocks);
+        ride.takeStage();
         ride.restoreProgress(blocks[0].substring(0, cut).split(" ", 7));
         ride.skipFinished(true);
-        List<Trip.Leg> rides = ride.trip.rides();
-        if (ride.leg < rides.size()
-                && !ride.riding
-                && Live.now()
-                        > RideGuide.legTimes(timetable, rides.get(ride.leg), Live.feed(), null).from + 120) {
-            ride.riding = true;
-        }
         current = ride;
         return true;
     }
@@ -153,19 +204,19 @@ final class Ride {
         if (fields.length != 7) {
             return;
         }
-        leg = Math.min(Integer.parseInt(fields[0]), trip.rides().size());
+        leg = Math.min(Integer.parseInt(fields[0]), ride.rides().size());
         riding = fields[1].equals("1");
         confirmedOnBoard = fields[2].equals("1");
         int startCode = Integer.parseInt(fields[3]);
         for (int stop = 0; startCode >= 0 && stop < timetable.stopCount(); stop++) {
             if (timetable.stopCode[stop] == startCode) {
-                trip.startStop = stop;
-                trip.startTime = Long.parseLong(fields[4]);
+                ride.startStop = stop;
+                ride.startTime = Long.parseLong(fields[4]);
                 break;
             }
         }
-        if (leg < trip.rides().size()) {
-            trip.rides().get(leg).delay = Integer.parseInt(fields[5]);
+        if (leg < ride.rides().size()) {
+            ride.rides().get(leg).delay = Integer.parseInt(fields[5]);
         }
         for (String alert : fields[6].split(",")) {
             if (alert.length() > 0) {
@@ -177,13 +228,24 @@ final class Ride {
     private void restorePastRides(String[] blocks) {
         for (int i = 1; i < blocks.length; i++) {
             int cut = blocks[i].indexOf('\n');
+            if (blocks[i].charAt(0) == 'i') {
+                lastWarning = DelayImpact.restoreNews(blocks[i].substring(1, cut));
+                continue;
+            }
             String[] numbers = blocks[i].substring(1, cut).split(" ");
+            if (blocks[i].charAt(0) == 'c') {
+                isInCar = numbers[0].equals("1");
+                inCarSince = Long.parseLong(numbers[1]);
+                wasDriverCalled = numbers[2].equals("1");
+                driverToldAt = Long.parseLong(numbers[3]);
+                continue;
+            }
             TripCodec.SavedTrip saved = TripCodec.decode(timetable, "\n" + blocks[i].substring(cut + 1));
-            if (saved == null || saved.trip.rideCount() == 0) {
+            if (saved == null || saved.trip.legs.get(0).walk) {
                 continue;
             }
             PastRide past = new PastRide();
-            past.leg = saved.trip.rides().get(0);
+            past.leg = saved.trip.legs.get(0);
             past.boardedAt = Long.parseLong(numbers[0]);
             past.leftAt = Long.parseLong(numbers[1]);
             past.boardDelay = Long.parseLong(numbers[2]);
@@ -202,8 +264,14 @@ final class Ride {
         double[] point = args.point("here");
         here = point;
         hasLocation = args.is("hasLocation");
+        isLooking = here == null && args.is("isLooking");
         speed = args.decimal("speed", -1);
         bearing = (float) args.decimal("bearing", -1);
+    }
+
+    /** Whether only the times can tell where the rider is. */
+    private boolean isBlind() {
+        return here == null && !isLooking;
     }
 
     private boolean isMoving() {
@@ -214,8 +282,8 @@ final class Ride {
         alerts.add(Json.object().put("title", title).put("text", text));
     }
 
-    private LegTracker.LegTimes timesOf(Trip.Leg ride) {
-        return RideGuide.legTimes(timetable, ride, Live.feed(), Live.arrivals());
+    private LegTracker.LegTimes timesOf(Trip.Leg bus) {
+        return RideGuide.legTimes(timetable, bus, Live.feed(), Live.arrivals());
     }
 
     void boarded() {
@@ -239,21 +307,56 @@ final class Ride {
 
     void takeBetterWay() {
         if (impact != null && impact.better != null) {
-            follow(impact.better, impact.start);
+            replaceBuses(impact.better, impact.start);
         }
     }
 
+    /** The rider got into the car, maybe before reaching the place to meet. */
+    void gotIn() {
+        if (hasCarAhead()) {
+            getIn(Live.now());
+        }
+    }
+
+    void gotOut() {
+        if (isInCar && stage.car.toStop >= 0) {
+            getOut(Live.now());
+        }
+    }
+
+    /** The driver isn't coming after all. */
+    void goWithoutCar() {
+        if (hasCarAhead()) {
+            isWithoutCar = true;
+            refresh();
+        }
+    }
+
+    private boolean hasCarAhead() {
+        return stage.nextCar != null || stage.car != null && !stage.isInCar;
+    }
+
+    /** The bus the rider is on, or null. */
+    Trip.Leg bus() {
+        return riding && leg < ride.rides().size() ? ride.rides().get(leg) : null;
+    }
+
+    /** Whether this bus isn't where the journey started, or nobody knows where that was. */
+    boolean isMidway() {
+        return trip.midway || !pastRides.isEmpty() || leg > 0;
+    }
+
     private void recordBoarding(long now) {
-        if (!riding || leg >= trip.rides().size()) {
+        if (!riding || leg >= ride.rides().size()) {
             return;
         }
-        Trip.Leg ride = trip.rides().get(leg);
-        if (currentRide != null && currentRide.leg.trip == ride.trip && currentRide.leg.day == ride.day) {
+        Trip.Leg bus = ride.rides().get(leg);
+        if (currentRide != null && currentRide.leg.trip == bus.trip && currentRide.leg.day == bus.day) {
             return;
         }
         PastRide boarded = new PastRide();
-        boarded.leg = ride;
-        LegTracker.LegTimes times = timesOf(ride);
+        boarded.leg = bus;
+        LegTracker.LegTimes times = timesOf(bus);
         boarded.live = times.live;
         // When joining midway, the boarding time is unknown.
         boarded.boardedAt = joinedOnBoard && pastRides.isEmpty() && leg == 0
@@ -261,13 +364,13 @@ final class Ride {
                 : times.live || !hasLocation ? times.from : Math.min(now, Math.max(times.from, now - 120));
         boarded.boardDelay = boarded.boardedAt == 0
                 ? 0
-                : boarded.boardedAt - IsraelTime.midnight(ride.day) - timetable.departure(ride.trip, ride.board);
+                : boarded.boardedAt - IsraelTime.midnight(bus.day) - timetable.departure(bus.trip, bus.board);
         currentRide = boarded;
     }
 
     /** Moves on to the next ride. */
     private void advance(long when) {
-        List<Trip.Leg> rides = trip.rides();
+        List<Trip.Leg> rides = ride.rides();
         if (riding && leg < rides.size()) {
             recordBoarding(when == 0 ? rides.get(leg).to : when);
             PastRide finished = currentRide;
@@ -286,15 +389,26 @@ final class Ride {
     }
 
     /**
-     * Follows another trip from here on.
+     * Takes another way in place of the buses that are followed now.
      *
      * @param start where it starts, or null if that is the bus the rider is on
      */
-    private void follow(Trip replacement, double[] start) {
-        trip = replacement;
+    private void replaceBuses(Trip better, double[] start) {
+        startFrom(start);
+        follow(stage.with(better));
+    }
+
+    /** The walk to the first stop is measured from where the trip starts, so that has to move along. */
+    private void startFrom(double[] start) {
         if (start != null) {
             ends = new double[] {start[0], start[1], ends[2], ends[3]};
         }
+    }
+
+    /** Follows another trip from here on. */
+    private void follow(Trip replacement) {
+        trip = replacement;
+        takeStage();
         leg = 0;
         impact = null;
         lastWarning = null;
@@ -303,15 +417,62 @@ final class Ride {
         confirmedOnBoard = false;
         trempOffer = null;
         trempCheckedAt = 0;
-        if (!trip.rides().isEmpty() && riding && trip.legs.get(0).walk) {
+        guide = null;
+        if (!ride.rides().isEmpty() && riding && ride.legs.get(0).walk) {
             riding = false;
         }
+    }
+
+    /** Goes on with what is left of the trip after the buses to the car, or after the car. */
+    private void goOn() {
+        double[] start =
+                stage.car == null ? stage.meetingPlace(timetable) : RideStage.placeAfter(timetable, stage.car, ends);
+        Trip rest = stage.rest();
+        startFrom(start);
+        riding = false;
+        currentRide = null;
+        follow(rest);
+    }
+
+    private void getIn(long now) {
+        if (stage.car == null) {
+            if (riding) {
+                advance(now);
+            }
+            goOn();
+        }
+        isInCar = true;
+        inCarSince = now;
+        takeStage();
+        currentRide = new PastRide();
+        currentRide.leg = stage.car;
+        currentRide.boardedAt = now;
+    }
+
+    private void getOut(long now) {
+        PastRide finished = currentRide;
+        if (finished == null || finished.leg.car == null) {
+            finished = new PastRide();
+            finished.leg = stage.car;
+        }
+        finished.leftAt = now;
+        pastRides.add(finished);
+        isInCar = false;
+        inCarSince = 0;
+        forgetDriver();
+        goOn();
+    }
+
+    private void forgetDriver() {
+        wasDriverCalled = false;
+        driverToldAt = 0;
+        meetingAt = 0;
     }
 
     /** Stop codes whose predictions the ride needs next. */
     List<Integer> stopCodes() {
         List<Integer> codes = new ArrayList<>();
-        List<Trip.Leg> rides = trip.rides();
+        List<Trip.Leg> rides = ride.rides();
         if (leg < rides.size()) {
             codes.add(timetable.stopCode[rides.get(leg).fromStop]);
             codes.add(timetable.stopCode[rides.get(leg).toStop]);
@@ -323,7 +484,7 @@ final class Ride {
     }
 
     private void useNewWalks() {
-        Footpaths.applyToTrip(timetable, Settings.options(), trip, ends);
+        Footpaths.applyToTrip(timetable, Settings.options(), ride, stage.ends);
     }
 
     /**
@@ -333,22 +494,28 @@ final class Ride {
      */
     List<double[]> placesToMeasure(boolean isLost) {
         List<double[]> places = new ArrayList<>();
-        places.add(new double[] {ends[2], ends[3]});
-        if (riding && !isLost || leg >= trip.rides().size()) {
+        places.add(new double[] {stage.ends[2], stage.ends[3]});
+        if (isLost && hasCarAhead()) {
+            // Maybe without the car, so the whole way counts.
+            places.add(new double[] {ends[2], ends[3]});
+            places.add(here != null ? here : stage.meetingPlace(timetable));
+            return places;
+        }
+        if (stage.car != null || riding && !isLost || leg >= ride.rides().size()) {
             return places;
         }
         long now = Live.now();
         // On the planned walk, its length says enough, and the server isn't asked again at every step.
-        boolean isOnTheWay = leg == 0 && (here == null || RideGuide.isOnPlannedWalk(timetable, trip, here, ends));
-        boolean isLeftBehind = isLost || now > timesOf(trip.rides().get(leg)).from + 30;
-        if (here != null && (isLeftBehind || leg == 0 && !isOnTheWay && trip.startStop < 0)) {
+        boolean isOnTheWay = leg == 0 && (here == null || RideGuide.isOnPlannedWalk(timetable, ride, here, stage.ends));
+        boolean isLeftBehind = isLost || now > timesOf(ride.rides().get(leg)).from + 30;
+        if (here != null && (isLeftBehind || leg == 0 && !isOnTheWay && ride.startStop < 0)) {
             // Someone who goes there by car passes a new place every time.
             if (isLost || DoorWalks.around(here) != null || Math.abs(now - measuredAt) >= MEASURE_EVERY_SECONDS) {
                 measuredAt = DoorWalks.around(here) == null ? now : measuredAt;
                 places.add(here);
             }
-        } else if (isOnTheWay && trip.legs.get(0).walk && trip.startStop < 0) {
-            places.add(new double[] {ends[0], ends[1]});
+        } else if (isOnTheWay && ride.legs.get(0).walk && ride.startStop < 0) {
+            places.add(new double[] {stage.ends[0], stage.ends[1]});
         }
         return places;
     }
@@ -356,27 +523,145 @@ final class Ride {
     /** Looks for changes worth making after new live data. */
     void refresh() {
         useNewWalks();
+        prepareDrives();
         boolean asked = connectionMissed;
-        if (!reroute()) {
-            if (asked) {
-                alert("No better way found", "Your trip stays as it was.");
-            }
+        boolean isLeavingCar = isWithoutCar;
+        isWithoutCar = false;
+        boolean hasNewWay = isLeavingCar ? findWayWithoutCar() : reroute();
+        connectionMissed = false;
+        if (hasNewWay) {
+            checkTremp();
+            return;
+        }
+        if (isLeavingCar) {
+            alert("No way found without the ride", "Your trip stays as it was.");
+        } else if (asked) {
+            alert("No better way found", "Your trip stays as it was.");
+        }
+        if (!findWayAfterCar()) {
             assessDelays();
         }
         checkTremp();
     }
 
-    /** Plans again when a bus left without the rider. A late connection is up to {@link DelayImpact}. */
-    private boolean reroute() {
-        List<Trip.Leg> rides = trip.rides();
+    /** By bus from here on, if the driver isn't coming. */
+    private boolean findWayWithoutCar() {
         long now = Live.now();
-        if (leg >= rides.size() || now - reroutedAt < 60) {
+        Planner.Options options = Settings.options().withAim(ride.aim);
+        Trip.Leg bus = bus();
+        Trip way;
+        double[] start = null;
+        if (bus != null) {
+            way = Rerouter.fromBus(
+                    timetable,
+                    options,
+                    Live.trips(timetable),
+                    ride,
+                    ride.legs.indexOf(bus),
+                    timesOf(bus),
+                    new double[] {ends[2], ends[3]},
+                    now);
+        } else {
+            start = here != null ? here : stage.meetingPlace(timetable);
+            List<Trip> ways = Planner.withUsualDelays(timetable, options, Live.trips(timetable), now)
+                    .plan(start[0], start[1], ends[2], ends[3], now + 30, false, 1, null);
+            way = ways.isEmpty() ? null : ways.get(0);
+        }
+        if (way == null) {
             return false;
         }
-        Trip.Leg ride = rides.get(leg);
-        LegTracker.LegTimes times = timesOf(ride);
+        way.midway |= isMidway();
+        boolean isOnBus = riding && way.rideCount() > 0;
+        isInCar = false;
+        forgetDriver();
+        startFrom(start);
+        follow(way);
+        alert("New way without the ride", Rerouter.describe(timetable, way, isOnBus));
+        return true;
+    }
+
+    /** Checks whether the bus after the car still fits, or if an earlier one does. */
+    private boolean findWayAfterCar() {
+        long now = Live.now();
+        if (guide == null || now - carCheckedAt < 55 && now >= carCheckedAt) {
+            return false;
+        }
+        Trip.Leg car = stage.car != null ? stage.car : stage.nextCar;
+        if (car == null || car.toStop < 0 || stage.car == null && meetingAt == 0) {
+            return false;
+        }
+        Trip planned = trip.parts().get(1);
+        if (planned.rideCount() == 0 || trip.cars().size() > 1) {
+            return false;
+        }
+        carCheckedAt = now;
+        long out = stage.car != null ? outAt(now) : RideStage.outAt(car, meetingAt);
+        Trip.Leg bus = planned.rides().get(0);
+        long walk = planned.legs.get(0).walk ? planned.legs.get(0).seconds() : 0;
+        boolean isMissed = out > timesOf(bus).from - walk;
+        Trip other = Planner.withUsualDelays(
+                        timetable, Settings.options().withAim(trip.aim), Live.trips(timetable), now)
+                .onward(new int[] {car.toStop}, new long[] {out + marginFor(out - now)}, ends[2], ends[3], 0);
+        if (other == null
+                || Rerouter.continuesAs(planned, other)
+                || !isMissed && other.arrival() > planned.arrival() - BETTER_BY_SECONDS) {
+            return false;
+        }
+        trip = trip.withPart(1, other);
+        takeStage();
+        alert(
+                isMissed
+                        ? "After the ride you'd miss the " + Names.lineName(timetable, timetable.routeOf(bus.line))
+                        : "There's an earlier bus after the ride",
+                Rerouter.describe(timetable, other, false));
+        return true;
+    }
+
+    /** Traffic can still cost time on what is left of the drive. */
+    private long marginFor(long drive) {
+        return stage.isInCar
+                ? Math.max(60, drive * 15 / 100)
+                : (stage.car != null ? stage.car : stage.nextCar).car.spareSeconds;
+    }
+
+    /** Works out the drive to where the rider gets out, from anywhere. Takes a moment. */
+    private void prepareDrives() {
+        if (stage.car != null && drivesOutOf != stage.car) {
+            drivesOut = Roads.drives(timetable, RideStage.placeAfter(timetable, stage.car, ends), true);
+            drivesOutOf = stage.car;
+        }
+    }
+
+    /** When the car is where the rider gets out. */
+    private long outAt(long now) {
+        Trip.Leg car = stage.car;
+        if (!stage.isInCar) {
+            return RideStage.outAt(car, now);
+        }
+        if (here == null || drivesOutOf != car) {
+            return Math.max(now, inCarSince + car.seconds());
+        }
+        // Off the roads that buses take, the share of the way that is left says more.
+        double[] out = RideStage.placeAfter(timetable, car, ends);
+        double wholeWay = Math.max(1, RideGuide.metresBetween(stage.meetingPlace(timetable), out));
+        long share = (long) (car.seconds() * (RideGuide.metresBetween(here, out) / wholeWay));
+        return now + Math.min(share, Roads.secondsAt(timetable, drivesOut, here));
+    }
+
+    /** Plans again when a bus left without the rider. A late connection is up to {@link DelayImpact}. */
+    private boolean reroute() {
+        List<Trip.Leg> rides = ride.rides();
+        long now = Live.now();
+        if (stage.car != null || leg >= rides.size() || now - reroutedAt < 60) {
+            return false;
+        }
+        Trip.Leg bus = rides.get(leg);
+        LegTracker.LegTimes times = timesOf(bus);
         boolean asked = connectionMissed;
         connectionMissed = false;
+        if (isLooking && !asked) {
+            return false;
+        }
         // A bus that isn't reporting may still come, so it only counts as missed when it is long overdue.
         boolean leftBehind = asked || hasLocation && now > times.from + 60;
         if (riding || !leftBehind || !times.gone && !asked && now <= times.from + 1500) {
@@ -384,34 +669,35 @@ final class Ride {
         }
         double[] from = here != null
                 ? here
-                : new double[] {timetable.stopLat[ride.fromStop] / 1e6, timetable.stopLon[ride.fromStop] / 1e6};
+                : new double[] {timetable.stopLat[bus.fromStop] / 1e6, timetable.stopLon[bus.fromStop] / 1e6};
         Planner planner = Planner.withUsualDelays(
-                timetable, Settings.options().withAim(trip.aim), Live.trips(timetable), now);
-        planner.setFreeUntil(Fares.freeUntilAfter(timetable, trip, leg));
-        List<Trip> ways = planner.plan(from[0], from[1], ends[2], ends[3], now + 30, false, 1, null);
+                timetable, Settings.options().withAim(ride.aim), Live.trips(timetable), now);
+        planner.setFreeUntil(Fares.freeUntilAfter(timetable, ride, leg));
+        List<Trip> ways = planner.plan(from[0], from[1], stage.ends[2], stage.ends[3], now + 30, false, 1, null);
         if (asked) {
             reroutedAt = now;
         }
-        if (ways.isEmpty() || Rerouter.continuesAs(trip, ways.get(0))) {
+        if (ways.isEmpty() || Rerouter.continuesAs(ride, ways.get(0))) {
             return false;
         }
         reroutedAt = now;
-        ways.get(0).midway = !pastRides.isEmpty() || trip.midway;
-        String line = Names.lineName(timetable, timetable.routeOf(ride.line));
-        follow(ways.get(0), from);
+        ways.get(0).midway = isMidway();
+        String line = Names.lineName(timetable, timetable.routeOf(bus.line));
+        boolean isToCar = stage.nextCar != null;
+        replaceBuses(ways.get(0), from);
         alert(
                 "New way: "
                         + (times.gone
                                 ? "the " + line + " left at " + IsraelTime.formatTime(times.from)
                                 : "without the " + line),
-                Rerouter.describe(timetable, trip, false));
+                Rerouter.describe(timetable, ride, false) + (isToCar ? UNTIL_THE_CAR : ""));
         return true;
     }
 
     private void assessDelays() {
-        List<Trip.Leg> rides = trip.rides();
+        List<Trip.Leg> rides = ride.rides();
         long now = Live.now();
-        if (leg >= rides.size()) {
+        if (stage.car != null || leg >= rides.size()) {
             impact = null;
             return;
         }
@@ -427,19 +713,22 @@ final class Ride {
         impactCheckedAt = now;
         DelayImpact found = DelayImpact.assess(
                 timetable,
-                Settings.options().withAim(trip.aim),
-                trip,
+                Settings.options().withAim(ride.aim),
+                ride,
                 leg,
                 riding,
                 here,
                 Live.feed(),
                 Live.arrivals(),
-                ends,
+                stage.ends,
                 Settings.tremp,
                 now);
         impact = found;
         if (found == null) {
             return;
+        }
+        if (stage.nextCar != null) {
+            found.text += UNTIL_THE_CAR;
         }
         if (found.isNewsAfter(lastWarning)) {
             alert(found.title, found.text);
@@ -447,42 +736,58 @@ final class Ride {
         }
         // The current ride stays the same, so the trip can be updated without asking.
         if (found.nothingToDecide) {
-            follow(found.better, found.start);
+            replaceBuses(found.better, found.start);
             lastWarning = found;
         }
     }
 
     private void checkTremp() {
-        List<Trip.Leg> rides = trip.rides();
+        List<Trip.Leg> rides = ride.rides();
         long now = Live.now();
-        if (!Settings.tremp || riding || leg >= rides.size()) {
+        // A driver who comes at a fixed time isn't there any sooner.
+        boolean isPointless = stage.nextCar != null && !stage.nextCar.car.isFlexible;
+        if (!Settings.tremp || isPointless || riding || leg >= rides.size()) {
             trempOffer = null;
             return;
         }
-        if (trempOffer != null && (now > trempOffer.until || trempOffer.busArrival != trip.arrival())) {
+        if (trempOffer != null && (now > trempOffer.until || trempOffer.busArrival != ride.arrival())) {
             trempOffer = null;
         }
         if (now - trempCheckedAt < 90) {
             return;
         }
         trempCheckedAt = now;
-        Trip.Leg ride = rides.get(leg);
-        long walk = here == null ? 0 : (long) (Walk.to(timetable, here, ride.fromStop).metres / Settings.speed());
-        if (walk > 1800) {
+        Trip.Leg bus = rides.get(leg);
+        long walk = here == null ? 0 : (long) (Walk.to(timetable, here, bus.fromStop).metres / Settings.speed());
+        long readyAt = now + walk;
+        if (stage.car != null) {
+            readyAt = Math.max(now, outAt(now)) + (ride.legs.get(0) == bus ? 0 : ride.legs.get(0).seconds());
+        } else if (walk > 1800) {
             return;
         }
-        trempOffer = Tremp.whileWaiting(
+        Tremp.Offer offer = Tremp.whileWaiting(
                 timetable,
                 Settings.options(),
                 Live.trips(timetable),
-                ride.fromStop,
-                now + walk,
-                timesOf(ride).from,
-                trip.arrival(),
-                new double[] {ends[2], ends[3]});
-        if (trempOffer != null) {
-            trempOffer.insteadOfLeg = trip.legs.indexOf(ride);
+                bus.fromStop,
+                readyAt,
+                timesOf(bus).from,
+                ride.arrival(),
+                new double[] {stage.ends[2], stage.ends[3]});
+        if (offer != null) {
+            offer.insteadOfLeg = ride.legs.indexOf(bus);
         }
+        boolean helps = offer != null
+                && (stage.nextCar == null
+                        || Tremp.helpsBefore(
+                                timetable,
+                                Settings.options(),
+                                Live.trips(timetable),
+                                offer,
+                                stage.nextCar,
+                                trip.parts().get(1),
+                                new double[] {ends[2], ends[3]}));
+        trempOffer = helps ? offer : null;
     }
 
     private double metresFromStop(int stop) {
@@ -498,8 +803,12 @@ final class Ride {
             return;
         }
         long now = Live.now();
-        List<Trip.Leg> rides = trip.rides();
-        if (leg < rides.size()) {
+        if (stage.car != null) {
+            checkCar(now);
+            return;
+        }
+        List<Trip.Leg> rides = ride.rides();
+        if (leg < rides.size() && !isLooking) {
             followLeg(rides, now);
         }
         recordBoarding(now);
@@ -507,25 +816,45 @@ final class Ride {
         guide = RideGuide.at(
                 timetable,
                 Settings.options(),
-                trip,
+                ride,
                 leg,
                 riding,
                 here,
                 Live.feed(),
                 Live.arrivals(),
-                ends,
-                destination,
+                stage.ends,
+                stage.name,
                 Settings.spareAtFirstStop,
                 now);
-        if (guide.kind == RideGuide.ARRIVED) {
-            if (alertsGiven.add("there")) {
-                alert("You're there", destination);
+        if (stage.nextCar != null) {
+            boolean isThere = leg >= rides.size() && isBlind() && now > ride.arrival() + 60;
+            if (guide.kind == RideGuide.ARRIVED || isThere) {
+                goOn();
+                alert(
+                        "Meet the driver here",
+                        stage.meetingName(timetable) + ", about "
+                                + IsraelTime.formatTime(Math.max(now, stage.car.from)));
+                check();
+                return;
             }
-            arrived = over = true;
+            boolean isDriving = leg >= rides.size() && isDrivingAwayFrom(stage.meetingPlace(timetable));
+            if (!isDriving || drivingSince == 0) {
+                drivingSince = now;
+            }
+            // Before the driver is due, it's more likely the bus, a moment before it stops or past the stop.
+            if (now - drivingSince >= 60 && now > stage.nextCar.from - 180) {
+                getIn(drivingSince);
+                check();
+                return;
+            }
+            keepDriverInformed(now);
+        }
+        if (guide.kind == RideGuide.ARRIVED) {
+            arrive();
             return;
         }
         if (leg >= rides.size()
-                ? now > guide.arrival + 2700 || here == null && now > trip.arrival() + 900
+                ? now > guide.arrival + 2700 || isBlind() && now > ride.arrival() + 900
                 : now > trip.arrival() + OVERDUE_SECONDS) {
             over = true;
             return;
@@ -535,12 +864,121 @@ final class Ride {
         }
     }
 
+    private void arrive() {
+        if (alertsGiven.add("there")) {
+            alert("You're there", destination);
+        }
+        arrived = over = true;
+    }
+
+    private boolean isDrivingAwayFrom(double[] place) {
+        return here != null && speed > DRIVING_SPEED && RideGuide.metresBetween(here, place) > 300;
+    }
+
+    /** Follows the rider from the place to meet the driver to where they get out. */
+    private void checkCar(long now) {
+        Trip.Leg car = stage.car;
+        if (!isInCar
+                && (isBlind() && now > car.from + 120 || isDrivingAwayFrom(stage.meetingPlace(timetable)))) {
+            getIn(now);
+        }
+        long out = outAt(now);
+        if (isInCar && car.toStop >= 0) {
+            int metres = here == null ? -1 : RideGuide.metresBetween(here, RideStage.placeAfter(timetable, car, ends));
+            if (metres < 0 ? isBlind() && now > out + car.car.spareSeconds : metres < 120 && speed < 2) {
+                getOut(now);
+                check();
+                return;
+            }
+            if (metres >= 0 && metres < 1500 && alertsGiven.add("car")) {
+                alert("Get out soon", Names.stopWithCode(timetable, car.toStop) + afterCar());
+            }
+        }
+        guide = RideGuide.atCar(timetable, stage, here, out, now);
+        if (isInCar) {
+            guide.next = afterCar().replaceFirst("^, then", "Then");
+        }
+        if (guide.kind == RideGuide.ARRIVED) {
+            arrive();
+        } else if (now > trip.arrival() + OVERDUE_SECONDS
+                || isInCar && car.toStop < 0 && isBlind() && now > guide.arrival + 900) {
+            over = true;
+        }
+    }
+
+    /** For example ", then the 160 at 15:20", or empty if the car goes to the destination. */
+    private String afterCar() {
+        if (stage.car.toStop < 0) {
+            return "";
+        }
+        if (ride.rideCount() == 0) {
+            return ", then walk " + Names.formatMinutes(Math.max(60, ride.seconds())) + " to " + stage.name;
+        }
+        Trip.Leg bus = ride.rides().get(0);
+        return ", then the "
+                + Names.lineName(timetable, timetable.routeOf(bus.line))
+                + " at "
+                + IsraelTime.formatTime(timesOf(bus).from)
+                + (bus.fromStop == stage.car.toStop ? "" : " from " + Names.stopWithCode(timetable, bus.fromStop));
+    }
+
+    /**
+     * Says when the driver has to set off, and when the rider will be there at another time than the
+     * driver expects.
+     */
+    private void keepDriverInformed(long now) {
+        Trip.Leg car = stage.nextCar;
+        meetingAt = guide.arrival;
+        long late = meetingAt - car.from;
+        String where = Names.stopWithCode(timetable, car.fromStop);
+        String when = IsraelTime.formatTime(meetingAt);
+        boolean isMissed = !car.car.isFlexible && late >= 60;
+        guide.next += (guide.next.length() == 0 ? "The" : ". The")
+                + (isMissed ? " driver is there about " : " driver meets you there about ")
+                + IsraelTime.formatTime(isMissed ? car.from : Math.max(meetingAt, car.from));
+        guide.arrival = stage.arrivalAfter(car, RideStage.outAt(car, meetingAt));
+        if (isMissed) {
+            guide.warning = "You'd miss the driver by " + Names.formatMinutes(late) + ". Ask them to wait";
+            if (alertsGiven.add("driver")) {
+                alert(
+                        "You may miss the driver",
+                        "You'd be at " + where + " at " + when + ", and the car passes around "
+                                + IsraelTime.formatTime(car.from) + ".");
+            }
+        }
+        if (!car.car.isFlexible) {
+            return;
+        }
+        if (driverToldAt == 0) {
+            driverToldAt = car.from;
+        }
+        if (!wasDriverCalled && car.car.secondsToMeet >= 60 && now >= meetingAt - car.car.secondsToMeet - 60) {
+            wasDriverCalled = true;
+            driverToldAt = meetingAt;
+            alert(
+                    "The driver should set off now",
+                    "You'll be at " + where + " at " + when + ". It's about "
+                            + Names.formatMinutes(car.car.secondsToMeet) + " for them.");
+        } else if (Math.abs(meetingAt - driverToldAt) >= NEWS_FOR_DRIVER_SECONDS) {
+            driverToldAt = meetingAt;
+            alert(
+                    "Tell the driver you'll be there at " + when,
+                    where + ", "
+                            + (wasDriverCalled
+                                    ? ""
+                                    : "so they should set off at "
+                                            + IsraelTime.formatTime(meetingAt - car.car.secondsToMeet) + ", ")
+                            + Names.formatMinutes(Math.abs(late)) + (late > 0 ? " later" : " earlier")
+                            + " than planned.");
+        }
+    }
+
     /** Notices getting on and off. */
     private void followLeg(List<Trip.Leg> rides, long now) {
-        Trip.Leg ride = rides.get(leg);
-        LegTracker.LegTimes times = timesOf(ride);
-        double on = metresFromStop(ride.fromStop);
-        double off = metresFromStop(ride.toStop);
+        Trip.Leg bus = rides.get(leg);
+        LegTracker.LegTimes times = timesOf(bus);
+        double on = metresFromStop(bus.fromStop);
+        double off = metresFromStop(bus.toStop);
         if (on < 150) {
             confirmedOnBoard = true;
         }
@@ -549,7 +987,7 @@ final class Ride {
                 && on > 250
                 && times.from <= now + 90
                 && (confirmedOnBoard && (times.gone || now > times.from + 45) || isMoving())
-                && RideGuide.isMovingAlong(timetable, ride, here, isMoving() ? bearing : -1)) {
+                && RideGuide.isMovingAlong(timetable, bus, here, isMoving() ? bearing : -1)) {
             riding = true;
         }
         if (!riding
@@ -561,14 +999,19 @@ final class Ride {
             return;
         }
         int passed = RideGuide.stopPassed(
-                timetable, timetable.linePattern[ride.line], ride.board, ride.alight, here, now, ride, times);
-        boolean near = passed >= ride.alight - 1 && (off < 1200 || times.to - now < 120)
-                || off < 500 && passed >= ride.alight - 2
+                timetable, timetable.linePattern[bus.line], bus.board, bus.alight, here, now, bus, times);
+        boolean near = passed >= bus.alight - 1 && (off < 1200 || times.to - now < 120)
+                || off < 500 && passed >= bus.alight - 2
                 || here == null && times.to - now < 60;
+        if (near && !alertsGiven.contains("off" + leg)) {
+            nearestToStop = Double.MAX_VALUE;
+        }
+        nearestToStop = Double.isNaN(off) ? nearestToStop : Math.min(nearestToStop, off);
+        boolean isPastStop = off > 900 && off > nearestToStop + 500;
         if (near && alertsGiven.add("off" + leg)) {
             alert(
                     "Get off at the next stop",
-                    Names.stopWithCode(timetable, ride.toStop)
+                    Names.stopWithCode(timetable, bus.toStop)
                             + (leg + 1 < rides.size()
                                     ? ". Then "
                                             + Names.lineName(
@@ -577,8 +1020,8 @@ final class Ride {
                                             + Names.stopWithCode(timetable, rides.get(leg + 1).fromStop)
                                     : ""));
         }
-        if (off < 90 && passed >= ride.alight - 2
-                || alertsGiven.contains("off" + leg) && off > 900 && now > times.to - 60
+        if (off < 90 && passed >= bus.alight - 2
+                || alertsGiven.contains("off" + leg) && isPastStop && now > times.to - 60
                 || now > times.to + (here == null ? 60 : 900)) {
             advance(now);
             riding = false;
@@ -586,9 +1029,9 @@ final class Ride {
         }
     }
 
-    private void alertBeforeBoarding(Trip.Leg ride, long now) {
-        LegTracker.LegTimes times = timesOf(ride);
-        String line = Names.lineName(timetable, timetable.routeOf(ride.line));
+    private void alertBeforeBoarding(Trip.Leg bus, long now) {
+        LegTracker.LegTimes times = timesOf(bus);
+        String line = Names.lineName(timetable, timetable.routeOf(bus.line));
         long in = times.from - now;
         if (leg == 0
                 && guide.kind == RideGuide.WALK
@@ -600,10 +1043,10 @@ final class Ride {
                     guide.detail + (guide.isWalkGuessed ? ". " + RideGuide.GUESSED_WALK : ""));
         }
         if (guide.kind == RideGuide.IN_CAR) {
-            if (metresFromStop(ride.fromStop) < 1500 && alertsGiven.add("car")) {
+            if (metresFromStop(bus.fromStop) < 1500 && alertsGiven.add("car")) {
                 alert(
                         "Get out soon",
-                        Names.stopWithCode(timetable, ride.fromStop)
+                        Names.stopWithCode(timetable, bus.fromStop)
                                 + ", then the "
                                 + line
                                 + " at "
@@ -615,13 +1058,13 @@ final class Ride {
             alert(
                     "The " + line + (in < 60 ? " is arriving" : " comes in " + Names.formatMinutes(in)),
                     "Get on at "
-                            + Names.stopWithCode(timetable, ride.fromStop)
+                            + Names.stopWithCode(timetable, bus.fromStop)
                             + (times.live
                                     ? " (live, scheduled " + IsraelTime.formatTime(times.from - times.delay) + ")"
                                     : " (timetable only)"));
         }
         MissChance.Doubt doubt =
-                MissChance.doubtAbout(timetable, Live.feed(), ride.line, ride.trip, ride.day, times.live, now);
+                MissChance.doubtAbout(timetable, Live.feed(), bus.line, bus.trip, bus.day, times.live, now);
         if (doubt != null && doubt.isStrong() && now > times.from + 180 && alertsGiven.add("silent" + leg)) {
             alert("The " + line + " hasn't shown up", doubt.text + " Tap I missed it for another way.");
         }
@@ -629,38 +1072,38 @@ final class Ride {
 
     /** Derives the delay of a bus that isn't reporting from the phone's position. */
     private void estimateDelay(long now) {
-        List<Trip.Leg> rides = trip.rides();
+        List<Trip.Leg> rides = ride.rides();
         if (!riding || leg >= rides.size() || here == null) {
             return;
         }
-        Trip.Leg ride = rides.get(leg);
-        if (timesOf(ride).live) {
+        Trip.Leg bus = rides.get(leg);
+        if (timesOf(bus).live) {
             return;
         }
         double[] place = RunFinder.project(
                 timetable,
-                timetable.linePattern[ride.line],
+                timetable.linePattern[bus.line],
                 Timetable.toX(here[1]),
                 Timetable.toY(here[0]),
                 120,
                 isMoving() ? bearing : -1);
-        if (place == null || place[0] < ride.board || place[0] >= ride.alight) {
+        if (place == null || place[0] < bus.board || place[0] >= bus.alight) {
             return;
         }
         int segment = (int) place[0];
-        long due = IsraelTime.midnight(ride.day)
-                + timetable.departure(ride.trip, segment)
+        long due = IsraelTime.midnight(bus.day)
+                + timetable.departure(bus.trip, segment)
                 + (long) (place[1]
-                        * (timetable.arrival(ride.trip, segment + 1) - timetable.departure(ride.trip, segment)));
+                        * (timetable.arrival(bus.trip, segment + 1) - timetable.departure(bus.trip, segment)));
         long delay = Math.max(-300, Math.min(5400, now - due));
         // A route can pass the same place twice, so a large jump has to be seen twice.
-        if (Math.abs(delay - ride.delay) > 420 && Math.abs(delay - estimatedDelayAt) > 180) {
+        if (Math.abs(delay - bus.delay) > 420 && Math.abs(delay - estimatedDelayAt) > 180) {
             estimatedDelayAt = delay;
             return;
         }
         estimatedDelayAt = delay;
-        if (Math.abs(delay - ride.delay) >= 45) {
-            ride.delay = (int) delay;
+        if (Math.abs(delay - bus.delay) >= 45) {
+            bus.delay = (int) delay;
         }
     }
 
@@ -702,18 +1145,7 @@ final class Ride {
         long now = Live.now();
         TripViews.Open open = TripViews.open(trip, ends, destination);
         steps = RideStep.stepsOf(
-                timetable,
-                Settings.options(),
-                trip,
-                leg,
-                riding,
-                pastRides,
-                currentRide,
-                Live.feed(),
-                Live.arrivals(),
-                ends,
-                destination,
-                now);
+                timetable, stage, leg, riding, pastRides, currentRide, Live.feed(), Live.arrivals(), now);
         Json list = Json.array();
         for (RideStep step : steps.steps) {
             list.add(step == null ? null : step(step));
@@ -753,13 +1185,17 @@ final class Ride {
         }
         if (trempOffer != null
                 && trempOffer.until > now
-                && (guide.kind == RideGuide.WAIT || guide.kind == RideGuide.LEAVE)) {
-            json.put("tremp", TrempViews.offer(timetable, trempOffer, trip, ends, destination, now));
+                && (guide.kind == RideGuide.WAIT || guide.kind == RideGuide.LEAVE || stage.car != null)) {
+            json.put("tremp", TrempViews.offer(timetable, trempOffer, ride, stage.ends, stage.name, now));
         }
         boolean waiting = guide.bus != null && !riding;
         boolean soon = waiting && guide.kind != RideGuide.IN_CAR && guide.nextAt < now + 600;
         return json.put("canBoard", soon)
                 .put("canMiss", soon || riding && !hasLocation)
-                .put("canGetLift", waiting);
+                .put("canGetLift", waiting && !hasCarAhead() && stage.car == null)
+                .put("canAddLift", bus() != null && !hasCarAhead())
+                .put("canGetIn", hasCarAhead() && !riding)
+                .put("canGoWithoutCar", hasCarAhead())
+                .put("canGetOut", stage.isInCar && stage.car.toStop >= 0);
     }
 }

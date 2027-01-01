@@ -16,6 +16,10 @@ final class TripViews {
         // Latitude and longitude of the start, then of the destination.
         double[] ends;
         String name;
+        // What the start is called, or null if that is where the user was.
+        String startName;
+        // Made for someone who is on the first bus.
+        boolean isAboard;
         // No other way arrives sooner.
         boolean isSoonest;
         // The best way on after missing each leg, and the time it was worked out for.
@@ -59,7 +63,7 @@ final class TripViews {
     /** The rides and longer walks of a trip in order. */
     static Json chips(Timetable timetable, Trip trip, double[] ends) {
         Json chips = Json.array();
-        if (trip.rideCount() == 0) {
+        if (trip.rideCount() == 0 && trip.cars().isEmpty()) {
             String mark = Footpaths.hasGuess(timetable, trip, ends) ? "~" : "";
             return chips.add(Json.object().put("walk", "Walk, " + mark + Names.formatDistance(trip.walkMetres())));
         }
@@ -69,6 +73,10 @@ final class TripViews {
                     boolean isGuess = Footpaths.isGuess(timetable, leg, ends);
                     chips.add(Json.object().put("walk", Show.walk(leg.seconds(), isGuess)));
                 }
+                continue;
+            }
+            if (leg.car != null) {
+                chips.add(Json.object().put("ride", "Ride " + Names.formatMinutes(leg.seconds())));
                 continue;
             }
             chips.add(Json.object()
@@ -193,14 +201,14 @@ final class TripViews {
         List<LegTracker.LegTimes> times = new ArrayList<>();
         List<LiveFeed.Eta> etas = Live.arrivals();
         for (Trip.Leg leg : trip.legs) {
-            times.add(leg.walk ? null : RideGuide.legTimes(timetable, leg, Live.feed(), etas));
+            times.add(!leg.isBus() ? null : RideGuide.legTimes(timetable, leg, Live.feed(), etas));
         }
         return times;
     }
 
     private static int lastRide(Trip trip) {
         int index = trip.legs.size() - 1;
-        while (index > 0 && trip.legs.get(index).walk) {
+        while (index > 0 && !trip.legs.get(index).isBus()) {
             index--;
         }
         return index;
@@ -238,12 +246,16 @@ final class TripViews {
         List<LegTracker.LegTimes> times = legTimes(timetable, trip);
         long leave = trip.departure();
         long arrive = trip.arrival();
-        if (trip.rideCount() > 0) {
-            int first = trip.legs.get(0).walk ? 1 : 0;
-            int last = lastRide(trip);
-            leave = times.get(first).from - (first == 1 ? trip.legs.get(0).seconds() : 0);
-            arrive = times.get(last).to
-                    + (last < trip.legs.size() - 1 ? trip.legs.get(last + 1).seconds() : 0);
+        int firstAfterWalk = trip.legs.get(0).walk ? 1 : 0;
+        int lastBeforeWalk = trip.legs.size() - (trip.legs.get(trip.legs.size() - 1).walk ? 2 : 1);
+        if (firstAfterWalk < times.size() && times.get(firstAfterWalk) != null) {
+            leave = times.get(firstAfterWalk).from - (firstAfterWalk == 1 ? trip.legs.get(0).seconds() : 0);
+        }
+        if (lastBeforeWalk >= 0 && times.get(lastBeforeWalk) != null) {
+            arrive = times.get(lastBeforeWalk).to
+                    + (lastBeforeWalk < trip.legs.size() - 1
+                            ? trip.legs.get(lastBeforeWalk + 1).seconds()
+                            : 0);
         }
         long in = leave - now;
         Json json = Json.object()
@@ -257,9 +269,7 @@ final class TripViews {
                 .put(
                         "summary",
                         Names.formatMinutes(arrive - leave)
-                                + (trip.rideCount() == 0
-                                        ? " on foot"
-                                        : trip.rideCount() == 1 ? ", 1 ride" : ", " + trip.rideCount() + " rides")
+                                + describeRides(trip)
                                 + (trip.walkMetres() < 15
                                         ? ""
                                         : ", "
@@ -267,17 +277,22 @@ final class TripViews {
                                                 + " walking ("
                                                 + Names.formatDistance(trip.walkMetres())
                                                 + ")"));
-        if (in > -60 && in < 7200) {
+        int current = currentRide(trip, times, now);
+        boolean startsAboard = open.isAboard && now < times.get(0).to && current <= 0;
+        if (!startsAboard && in > -60 && in < 7200) {
             json.put("leave", in < 60 ? "Leave now" : "Leave in " + Names.formatMinutes(in)).put("urgent", in < 180);
-        } else if (IsraelTime.dayOf(leave) != IsraelTime.dayOf(now)) {
+        } else if (!startsAboard && IsraelTime.dayOf(leave) != IsraelTime.dayOf(now)) {
             json.put("leave", Names.formatDate(IsraelTime.dayOf(leave), IsraelTime.dayOf(now)));
         }
         if (in > 300 && in < 7200 && open.isSoonest) {
             json.put("stay", "Leaving sooner won't get you there earlier.");
         }
         putState(json, timetable, trip, times, now);
-        json.put("canStart", trip.rideCount() > 0 && arrive > now && in <= 7200);
-        json.put("aboard", currentRide(trip, times, now) >= 0);
+        boolean isByCar = !trip.cars().isEmpty();
+        json.put("canStart", (trip.rideCount() > 0 || isByCar) && arrive > now && in <= 7200);
+        json.put("aboard", current >= 0);
+        json.put("startsAboard", startsAboard);
+        json.put("note", isByCar ? "The drive is an estimate without traffic." : null);
         json.put("near", Math.abs(in) < 7200);
         Json legs = Json.array();
         long at = 0;
@@ -287,10 +302,17 @@ final class TripViews {
             if (leg.walk) {
                 boolean last = i == trip.legs.size() - 1;
                 if (leg.metres >= 15) {
-                    long start = !first ? at : trip.rideCount() == 0 ? leg.from : times.get(i + 1).from - leg.seconds();
+                    LegTracker.LegTimes next = last ? null : times.get(i + 1);
+                    long start = !first ? at : next == null ? leg.from : next.from - leg.seconds();
                     legs.add(walk(timetable, open, leg, last, start));
                 }
                 at += first ? 0 : leg.seconds();
+                continue;
+            }
+            if (leg.car != null) {
+                legs.add(car(timetable, open, leg));
+                at = leg.to;
+                first = false;
                 continue;
             }
             legs.add(ride(timetable, lines, open, i, times, first, at, now));
@@ -312,6 +334,19 @@ final class TripViews {
             Trip.Leg leg = trip.legs.get(i);
             if (leg.walk) {
                 at += first ? 0 : leg.seconds();
+                continue;
+            }
+            if (leg.car != null) {
+                long late = at - leg.from;
+                if (broken == null && !first && !leg.car.isFlexible && late >= 60 && now < at) {
+                    broken = "The live times say you'd miss the driver at "
+                            + Names.stopWithCode(timetable, leg.fromStop)
+                            + " by "
+                            + Names.formatMinutes(late)
+                            + ".";
+                }
+                at = RideStage.outAt(leg, at);
+                first = false;
                 continue;
             }
             LegTracker.LegTimes time = times.get(i);
@@ -353,6 +388,41 @@ final class TripViews {
                 .put("lat", last ? open.ends[2] : timetable.stopLat[leg.toStop] / 1e6)
                 .put("lon", last ? open.ends[3] : timetable.stopLon[leg.toStop] / 1e6);
         return last ? json.put("place", open.name) : json.put("stop", Show.stop(timetable, leg.toStop));
+    }
+
+    /** For example ", 2 buses, 20 min by car". */
+    private static String describeRides(Trip trip) {
+        int buses = trip.rideCount();
+        long inCar = 0;
+        for (Trip.Leg leg : trip.cars()) {
+            inCar += leg.seconds();
+        }
+        if (inCar > 0) {
+            return (buses == 0 ? "" : buses == 1 ? ", 1 bus" : ", " + buses + " buses")
+                    + ", "
+                    + Names.formatMinutes(Math.max(60, inCar))
+                    + " by car";
+        }
+        return buses == 0 ? " on foot" : buses == 1 ? ", 1 ride" : ", " + buses + " rides";
+    }
+
+    private static Json car(Timetable timetable, Open open, Trip.Leg leg) {
+        Json json = Json.object()
+                .put("car", true)
+                .put("from", IsraelTime.formatTime(leg.from))
+                .put("until", IsraelTime.formatTime(leg.to))
+                .put(
+                        "driverLeaves",
+                        leg.car.isFlexible && leg.car.secondsToMeet > 0
+                                ? "The driver sets off at " + IsraelTime.formatTime(leg.from - leg.car.secondsToMeet)
+                                : null)
+                .put("length", "About " + Names.formatMinutes(Math.max(60, leg.seconds())) + " in the car");
+        if (leg.fromStop < 0) {
+            json.put("start", open.startName);
+        } else {
+            json.put("board", Show.stop(timetable, leg.fromStop));
+        }
+        return leg.toStop < 0 ? json : json.put("alight", Show.stop(timetable, leg.toStop));
     }
 
     private static Json ride(
@@ -451,13 +521,20 @@ final class TripViews {
         LegTracker.LegTimes time = times.get(index);
         long spare = time.from - at;
         boolean missed = spare < 0;
+        int before = index - 1;
+        while (trip.legs.get(before).walk) {
+            before--;
+        }
+        boolean isAfterCar = trip.legs.get(before).car != null;
         boolean tight = spare < Math.max(90, Settings.changeSeconds - 20);
         String text = missed
                 ? "Missed by " + Names.formatMinutes(Math.max(60, -spare))
                 : spare < 60
                         ? "Less than a minute to change"
                         : Names.formatMinutes(spare) + " to change" + (tight ? ", tight" : "");
-        if (!missed && now < time.from) {
+        if (isAfterCar && !missed) {
+            text = Names.formatMinutes(Math.max(60, spare)) + " to spare after the ride";
+        } else if (!missed && now < time.from) {
             int previous = index - 1;
             long walk = 0;
             while (trip.legs.get(previous).walk) {
@@ -559,7 +636,7 @@ final class TripViews {
             open.alternatives = new Trip[trip.legs.size()];
             open.alternativesFor = new long[trip.legs.size()];
         }
-        if (index >= trip.legs.size() || trip.legs.get(index).walk) {
+        if (index >= trip.legs.size() || !trip.legs.get(index).isBus() || isBeforeCar(trip, index)) {
             return false;
         }
         Trip.Leg leg = trip.legs.get(index);
@@ -595,21 +672,39 @@ final class TripViews {
         return true;
     }
 
-    /** The best way on from the bus the user is on, or null. */
-    static Trip onward(Timetable timetable, Open open, long now) {
+    private static boolean isBeforeCar(Trip trip, int index) {
+        for (int i = index + 1; i < trip.legs.size(); i++) {
+            if (trip.legs.get(i).car != null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The best way on from the bus the user is on, or to the car if one is still to come. Null if there is none. */
+    static Json onward(Timetable timetable, Open open, long now) {
         List<LegTracker.LegTimes> times = legTimes(timetable, open.trip);
         int current = currentRide(open.trip, times, now);
-        return current < 0
+        if (current < 0) {
+            return null;
+        }
+        RideStage stage = isBeforeCar(open.trip, current)
+                ? RideStage.of(timetable, open.trip, open.ends, open.name, false)
+                : null;
+        Trip way = Rerouter.fromBus(
+                timetable,
+                Settings.options(),
+                Live.trips(timetable),
+                open.trip,
+                current,
+                times.get(current),
+                stage == null ? new double[] {open.ends[2], open.ends[3]} : stage.meetingPlace(timetable),
+                now);
+        return way == null
                 ? null
-                : Rerouter.fromBus(
-                        timetable,
-                        Settings.options(),
-                        Live.trips(timetable),
-                        open.trip,
-                        current,
-                        times.get(current),
-                        new double[] {open.ends[2], open.ends[3]},
-                        now);
+                : Json.object()
+                        .put("trip", open(stage == null ? way : stage.with(way), open.ends, open.name).id)
+                        .put("text", Rerouter.describe(timetable, way, true) + (stage == null ? "" : Ride.UNTIL_THE_CAR));
     }
 
     static String share(Timetable timetable, Open open) {
@@ -620,7 +715,20 @@ final class TripViews {
                 + IsraelTime.formatTime(trip.departure())
                 + " – "
                 + IsraelTime.formatTime(trip.arrival()));
-        for (Trip.Leg leg : trip.rides()) {
+        for (Trip.Leg leg : trip.legs) {
+            if (leg.car != null) {
+                text.append("\n").append(IsraelTime.formatTime(leg.from)).append(" by car");
+                if (leg.fromStop >= 0 || open.startName != null) {
+                    text.append(" from ")
+                            .append(leg.fromStop < 0 ? open.startName : Names.stopWithCode(timetable, leg.fromStop));
+                }
+                text.append(leg.toStop < 0 ? "," : ", out at " + Names.stopWithCode(timetable, leg.toStop))
+                        .append(" ")
+                        .append(IsraelTime.formatTime(leg.to));
+            }
+            if (!leg.isBus()) {
+                continue;
+            }
             text.append("\n")
                     .append(IsraelTime.formatTime(leg.from))
                     .append(" ")
@@ -642,7 +750,7 @@ final class TripViews {
         Json labels = Json.array();
         for (Trip.Leg leg : trip.legs) {
             if (leg.walk) {
-                int[] points = walkPoints(timetable, leg, ends);
+                int[] points = pointsBetween(timetable, leg, ends, Footpaths.pointsOf(timetable, leg, ends));
                 tracks.add(Json.object().put("walk", true).put("points", points));
                 if (leg.metres >= 15) {
                     int[] middle = middlePoint(points);
@@ -651,6 +759,16 @@ final class TripViews {
                             .put("lon", middle[1] / 1e6)
                             .put("text", Show.walk(leg.seconds(), Footpaths.isGuess(timetable, leg, ends))));
                 }
+                continue;
+            }
+            if (leg.car != null) {
+                int[] points = pointsBetween(timetable, leg, ends, null);
+                int[] middle = middlePoint(points);
+                tracks.add(Json.object().put("car", true).put("points", points));
+                labels.add(Json.object()
+                        .put("lat", middle[0] / 1e6)
+                        .put("lon", middle[1] / 1e6)
+                        .put("text", Names.formatMinutes(Math.max(60, leg.seconds())) + " by car"));
                 continue;
             }
             String color = Show.color(timetable, timetable.routeOf(leg.line));
@@ -681,12 +799,12 @@ final class TripViews {
         return buses;
     }
 
-    private static int[] walkPoints(Timetable timetable, Trip.Leg leg, double[] ends) {
+    /** A walk or a drive, by its path if that is known and straight if it isn't. */
+    private static int[] pointsBetween(Timetable timetable, Trip.Leg leg, double[] ends, int[] path) {
         int fromLat = leg.fromStop < 0 ? (int) Math.round(ends[0] * 1e6) : timetable.stopLat[leg.fromStop];
         int fromLon = leg.fromStop < 0 ? (int) Math.round(ends[1] * 1e6) : timetable.stopLon[leg.fromStop];
         int toLat = leg.toStop < 0 ? (int) Math.round(ends[2] * 1e6) : timetable.stopLat[leg.toStop];
         int toLon = leg.toStop < 0 ? (int) Math.round(ends[3] * 1e6) : timetable.stopLon[leg.toStop];
-        int[] path = Footpaths.pointsOf(timetable, leg, ends);
         if (path == null) {
             return new int[] {fromLat, fromLon, toLat, toLon};
         }

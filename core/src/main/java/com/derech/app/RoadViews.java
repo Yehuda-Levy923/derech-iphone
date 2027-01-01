@@ -9,6 +9,22 @@ import java.util.Map;
 final class RoadViews {
     // Buses the user can say they are on, by their place in the list last shown.
     private static final List<RunFinder.Run> RUNS = new ArrayList<>();
+    // Buses that a ride was added to, by their number on the page.
+    private static final List<Bus> BUSES = new ArrayList<>();
+    private static final LastLift LAST_LIFT = new LastLift();
+
+    private static final class Bus {
+        Trip.Leg leg;
+        boolean isMidway;
+    }
+
+    /** The best ride last shown, or null if there was none. */
+    private static final class LastLift {
+        LiftPlanner.Lift lift;
+        double[] ends;
+        String name;
+        LiveFeed live;
+    }
 
     private final Timetable timetable;
     private final Lines lines;
@@ -17,6 +33,13 @@ final class RoadViews {
     RoadViews(Timetable timetable, Lines lines) {
         this.timetable = timetable;
         this.lines = lines;
+    }
+
+    /** Forgets everything that belongs to the last timetable. */
+    static void clear() {
+        RUNS.clear();
+        BUSES.clear();
+        LAST_LIFT.lift = null;
     }
 
     /** Buses at this place, or on this line, one heading per line and direction. */
@@ -101,8 +124,7 @@ final class RoadViews {
                                         IsraelTime.midnight(run.day) + timetable.tripStart[run.trip]));
     }
 
-    /** The best way on from a bus in the list last shown, or null. */
-    TripViews.Open wayOn(int index, double[] here, double[] to, String name) {
+    private RunFinder.Run stillOnTheRoad(int index) {
         RunFinder.Run run = RUNS.get(index);
         if (!run.live) {
             // The user says it's still on the road, so it can't have reached its next stop yet.
@@ -110,6 +132,12 @@ final class RoadViews {
             long due = IsraelTime.midnight(run.day) + timetable.arrival(run.trip, next);
             run.delay = (int) Math.max(run.delay, now - due);
         }
+        return run;
+    }
+
+    /** The best way on from a bus in the list last shown, or null. */
+    TripViews.Open wayOn(int index, double[] here, double[] to, String name) {
+        RunFinder.Run run = stillOnTheRoad(index);
         Trip trip = RunFinder.bestWayOn(
                 timetable, Settings.options(), Live.trips(timetable), Live.feed(), run, to, now);
         if (trip == null) {
@@ -137,72 +165,183 @@ final class RoadViews {
         return IsraelTime.formatTime(time);
     }
 
+    /** Remembers a bus of the list last shown, to add a ride to it. */
+    Json pickBus(int index) {
+        RunFinder.Run run = stillOnTheRoad(index);
+        return keepBus(RunFinder.asTrip(timetable, run).legs.get(0), true);
+    }
+
+    /** @param isMidway whether it isn't known where the user got on, or there were other buses before it */
+    Json keepBus(Trip.Leg leg, boolean isMidway) {
+        Bus bus = new Bus();
+        bus.leg = leg;
+        bus.isMidway = isMidway;
+        BUSES.add(bus);
+        return Json.object()
+                .put("bus", BUSES.size() - 1)
+                .put("badge", Show.badge(timetable, timetable.routeOf(leg.line)))
+                .put("to", Names.destination(timetable, timetable.linePattern[leg.line]))
+                .put("from", Json.array().add(placeOf(leg.fromStop)[0]).add(placeOf(leg.fromStop)[1]));
+    }
+
     /** The best places to get into someone's car and out of it. */
     Json lift(Args args) {
         double[] from = args.point("from");
         double[] to = args.point("to");
         double[] driverStart = args.point("driverStart");
         double[] driverGoal = args.point("driverGoal");
-        long when = args.time("when");
-        boolean arriveBy = args.is("arriveBy");
+        int detour = args.number("detour", 0);
+        if (args.number("bus", -1) >= BUSES.size()) {
+            return message("The timetable has changed. Choose your bus again.");
+        }
+        Bus bus = args.has("bus") ? BUSES.get(args.number("bus", 0)) : null;
+        boolean isJoining = bus != null || !LiftPlanner.startsTogether(from, driverStart);
         // When the driver sets off, or 0 if that is up to the user.
         long driverLeaves = args.time("driverLeaves");
-        int detour = args.number("detour", 0);
-        boolean isJoining = !LiftPlanner.startsTogether(from, driverStart);
+        boolean isFlexible = driverLeaves == 0;
+        boolean arriveBy = args.is("arriveBy") && isFlexible && bus == null;
+        long when = bus != null ? now : args.time("when");
         if (driverLeaves > 0) {
-            when = isJoining ? LiftPlanner.earliestStart(arriveBy ? now : when, driverLeaves) : driverLeaves;
-            arriveBy = false;
+            long canLeaveAt = args.is("arriveBy") ? now : when;
+            when = isJoining && bus == null ? LiftPlanner.earliestStart(canLeaveAt, driverLeaves) : driverLeaves;
         }
-        Planner planner = plannerAt(when);
-        LiftPlanner lifts = new LiftPlanner(timetable, planner, from, driverStart, driverGoal, to, detour);
+        long earliest = bus != null ? now : when;
+        LiveFeed live = Math.abs(earliest - now) < 5400 ? Live.feed() : null;
+        Planner planner = Planner.withUsualDelays(timetable, Settings.options(), live, earliest);
+        LegTracker.LegTimes busTimes = bus == null ? null : RideGuide.legTimes(timetable, bus.leg, live, null);
+        StopsAhead ahead = bus == null ? null : StopsAhead.of(timetable, bus.leg, busTimes, now);
+        if (bus != null && ahead == null) {
+            return message(nowhereToMeet(isFlexible));
+        }
+        LiftPlanner lifts = bus == null
+                ? new LiftPlanner(timetable, planner, from, driverStart, driverGoal, to, detour)
+                : new LiftPlanner(timetable, planner, ahead, driverStart, driverGoal, to, detour);
         List<LiftPlanner.Lift> found;
         if (!isJoining) {
             found = lifts.startingTogether(when, arriveBy, now);
-        } else if (driverLeaves > 0) {
-            found = lifts.joining(driverLeaves, when);
+        } else if (!isFlexible) {
+            found = lifts.joining(driverLeaves, earliest);
         } else {
             found = arriveBy ? lifts.meetingToArriveBy(when, now) : lifts.meeting(when, now);
         }
         // The bus that leaves when the user does.
-        boolean isSameBus = arriveBy || !isJoining;
-        Trip alone = isSameBus || found.isEmpty() ? byBus(planner, from, to, when, arriveBy) : null;
+        boolean isSameBus = arriveBy || !isJoining || bus != null;
+        Trip alone = null;
+        if (bus != null) {
+            alone = onwardFrom(bus, live, busTimes, to);
+        } else if (isSameBus || found.isEmpty()) {
+            alone = byBus(planner, from, to, earliest, arriveBy);
+        }
         Trip asGood = null;
-        Trip firstBus = null;
-        int count = 0;
+        Trip firstAlone = null;
+        LiftPlanner.Lift best = null;
+        List<Trip> trips = new ArrayList<>();
+        double[] ends = {from[0], from[1], to[0], to[1]};
         Json rows = Json.array();
         for (LiftPlanner.Lift lift : found) {
-            Trip bus = isSameBus ? alone : byBus(planner, from, to, lift.leaveAt, false);
-            if (isJoining && !lift.isWorthwhile() && bus != null && gain(lift, bus, arriveBy) < 60) {
-                asGood = asGood == null ? bus : asGood;
+            Trip other = isSameBus ? alone : byBus(planner, from, to, lift.leaveAt, false);
+            if (isJoining && !lift.isWorthwhile() && other != null && gain(lift, other, arriveBy) < 60) {
+                asGood = asGood == null ? other : asGood;
                 continue;
             }
-            firstBus = count++ == 0 ? bus : firstBus;
-            rows.add(lift(lift, bus, arriveBy, from, to, args.text("name")));
+            if (best == null) {
+                best = lift;
+                firstAlone = other;
+            }
+            Trip whole = lift.asTrip(Settings.options().aim);
+            whole.midway = bus != null && bus.isMidway;
+            trips.add(whole);
+            rows.add(lift(lift, whole, other, arriveBy, bus != null, ends, args));
         }
-        if (asGood != null && count == 0) {
-            return message("The bus alone is as good: "
-                    + (arriveBy
-                            ? "you'd leave by " + dayAndHour(asGood.departure())
-                            : "leaving at " + dayAndHour(asGood.departure()) + " you'd arrive at " + at(asGood.arrival()))
-                    + ".");
+        LAST_LIFT.lift = best;
+        LAST_LIFT.ends = ends;
+        LAST_LIFT.name = args.text("name");
+        LAST_LIFT.live = live;
+        if (asGood != null && best == null) {
+            return message(
+                    bus != null
+                            ? "Going on by bus is as good: you'd arrive at " + at(asGood.arrival()) + "."
+                            : "The bus alone is as good: "
+                                    + (arriveBy
+                                            ? "you'd leave by " + dayAndHour(asGood.departure())
+                                            : "leaving at " + dayAndHour(asGood.departure()) + " you'd arrive at "
+                                                    + at(asGood.arrival()))
+                                    + ".");
         }
-        if (count == 0 && arriveBy) {
+        if (best == null && arriveBy) {
             return message(tooLate(when, from, driverStart, driverGoal, to, detour));
         }
-        if (count == 0 && !isJoining) {
+        if (best == null && !isJoining) {
             return message("No way found from anywhere on that drive.");
         }
-        if (count == 0) {
-            return message((driverLeaves > 0
-                            ? "You can't get to that drive before the car passes."
-                            : "No place to meet on that drive.")
+        if (best == null) {
+            return message(nowhereToMeet(isFlexible)
                     + (alone == null ? "" : " By bus alone you'd arrive at " + dayAndHour(alone.arrival()) + "."));
         }
         return Json.object()
                 .put("isJoining", isJoining)
-                .put("isMeeting", isJoining && driverLeaves == 0)
-                .put("alone", byBusAlone(firstBus, arriveBy, isJoining))
-                .put("lifts", rows);
+                .put("isMeeting", isJoining && isFlexible)
+                .put("alone", byBusAlone(firstAlone, arriveBy, isJoining && bus == null))
+                .put("lifts", rows)
+                .put("walks", Engine.walks(Footpaths.unknownWalks(timetable, trips, ends, false, 8)));
+    }
+
+    private static String nowhereToMeet(boolean isFlexible) {
+        return isFlexible ? "No place to meet on that drive." : "You can't get to that drive before the car passes.";
+    }
+
+    /** The best way to go on by bus alone. */
+    private Trip onwardFrom(Bus bus, LiveFeed live, LegTracker.LegTimes times, double[] to) {
+        Trip current = new Trip();
+        current.legs.add(bus.leg);
+        return Rerouter.fromBus(timetable, Settings.options(), live, current, 0, times, to, now);
+    }
+
+    /** Places to hitchhike from before and after the best ride last shown, or null if that isn't wanted. */
+    Json liftTremps() {
+        LiftPlanner.Lift lift = LAST_LIFT.lift;
+        Json before = Json.array();
+        Json after = Json.array();
+        if (!Settings.tremp || lift == null) {
+            return null;
+        }
+        double[] ends = LAST_LIFT.ends;
+        double[] to = {ends[2], ends[3]};
+        if (lift.trip != null && lift.trip.rideCount() > 0) {
+            double[] start = placeOf(lift.stop);
+            double[] endsAfter = {start[0], start[1], to[0], to[1]};
+            for (Tremp.Offer offer : Tremp.offersFor(
+                    timetable, Settings.options(), LAST_LIFT.live, lift.trip, start, to, lift.trip.startTime)) {
+                after.add(TrempViews.offer(timetable, offer, lift.trip, endsAfter, LAST_LIFT.name, now));
+            }
+        }
+        if (lift.before != null && lift.before.rideCount() > 0) {
+            double[] meeting = placeOf(lift.meetAt);
+            double[] endsBefore = {ends[0], ends[1], meeting[0], meeting[1]};
+            Trip.Leg ride = lift.asTrip(0).cars().get(0);
+            for (Tremp.Offer offer : Tremp.offersFor(
+                    timetable,
+                    Settings.options(),
+                    LAST_LIFT.live,
+                    lift.before,
+                    new double[] {ends[0], ends[1]},
+                    meeting,
+                    Math.max(now, lift.leaveAt))) {
+                // Only where the user waits anyway, and if the driver can then come sooner.
+                if (offer.insteadOfLeg >= 0
+                        && Tremp.helpsBefore(
+                                timetable, Settings.options(), LAST_LIFT.live, offer, ride, lift.trip, to)) {
+                    before.add(TrempViews.offer(
+                            timetable,
+                            offer,
+                            lift.before,
+                            endsBefore,
+                            Names.stopWithCode(timetable, lift.meetAt),
+                            now));
+                }
+            }
+        }
+        return Json.object().put("before", before).put("after", after);
     }
 
     /** How many seconds the ride saves. */
@@ -244,12 +383,33 @@ final class RoadViews {
                 + (soonest.isEmpty() ? "" : " Leaving now, the soonest is " + at(soonest.get(0).arrive()) + ".");
     }
 
-    private Json lift(LiftPlanner.Lift lift, Trip bus, boolean arriveBy, double[] from, double[] to, String name) {
+    private Json lift(
+            LiftPlanner.Lift lift,
+            Trip whole,
+            Trip bus,
+            boolean arriveBy,
+            boolean isAboard,
+            double[] ends,
+            Args args) {
+        boolean isWorthIt = lift.driveSeconds >= LiftPlanner.SHORTEST_RIDE;
+        // Not worth getting in for, so only the way on from there is.
+        boolean isBusOnly = lift.before == null && lift.trip != null && !isWorthIt;
+        TripViews.Open open;
+        if (isBusOnly) {
+            double[] stop = placeOf(lift.stop);
+            open = TripViews.open(lift.trip, new double[] {stop[0], stop[1], ends[2], ends[3]}, args.text("name"));
+        } else {
+            open = TripViews.open(whole, ends, args.text("name"));
+            open.isAboard = isAboard;
+            open.startName = args.has("startName") ? args.text("startName") : null;
+        }
+        String price = Fares.label(timetable, whole, Settings.discount);
         Json json = Json.object()
+                .put("trip", open.id)
                 .put("title", arriveBy ? "Leave by " + dayAndHour(lift.leaveAt) : "Arrive " + dayAndHour(lift.arrive()))
-                .put("price", Fares.labelWithRide(timetable, lift.before, lift.trip, Settings.discount))
-                .put("ride", "Ride " + Names.formatMinutes(lift.driveSeconds))
-                .put("isWorthIt", lift.driveSeconds >= LiftPlanner.SHORTEST_RIDE)
+                .put("price", price.length() == 0 ? null : price)
+                .put("chips", TripViews.chips(timetable, whole, ends))
+                .put("isWorthIt", isWorthIt)
                 .put("leaveAt", dayAndHour(lift.leaveAt))
                 .put("carAt", dayAndHour(lift.carAt))
                 .put("driverLeaves", dayAndHour(lift.driverLeaves))
@@ -267,21 +427,47 @@ final class RoadViews {
             json.put("gain", compared(gain, arriveBy)).put("isSooner", gain >= 60).put("isLater", gain <= -60);
         }
         if (lift.before != null) {
-            double[] stop = placeOf(lift.meetAt);
-            json.put(
-                    "before",
-                    partOf(lift.before, new double[] {from[0], from[1], stop[0], stop[1]}, Names.stopWithCode(timetable, lift.meetAt))
-                            .put("stop", Show.stop(timetable, lift.meetAt))
-                            .put("meetBy", at(lift.meetBy)));
+            Json before = partOf(lift.before).put("stop", Show.stop(timetable, lift.meetAt)).put("meetBy", at(lift.meetBy));
+            if (isAboard) {
+                putGettingOff(before, lift, whole.cars().get(0).car.isFlexible);
+            }
+            json.put("before", before);
         }
         if (lift.trip != null) {
             double[] stop = placeOf(lift.stop);
             json.put(
                     "after",
-                    partOf(lift.trip, new double[] {stop[0], stop[1], to[0], to[1]}, name)
-                            .put("stop", Show.stop(timetable, lift.stop)));
+                    partOf(lift.trip)
+                            .put("stop", Show.stop(timetable, lift.stop))
+                            .put(
+                                    "chips",
+                                    TripViews.chips(
+                                            timetable, lift.trip, new double[] {stop[0], stop[1], ends[2], ends[3]})));
         }
         return json;
+    }
+
+    /** Where to leave the bus that the user is on, and the next one if there is another before the car. */
+    private void putGettingOff(Json json, LiftPlanner.Lift lift, boolean isFlexible) {
+        List<Trip.Leg> rides = lift.before.rides();
+        Trip.Leg current = rides.get(0);
+        json.put(
+                "getOff",
+                "Get off the " + Names.lineName(timetable, timetable.routeOf(current.line))
+                        + (current.toStop == lift.meetAt
+                                ? " there"
+                                : " at " + Names.stopWithCode(timetable, current.toStop))
+                        + " at " + at(current.to)
+                        + (rides.size() > 1 || lift.meetBy - current.to >= 60 && isFlexible
+                                ? ", you're there at " + at(isFlexible ? lift.meetBy : lift.before.arrival())
+                                : ""));
+        if (rides.size() > 1) {
+            Trip.Leg next = rides.get(1);
+            json.put(
+                    "nextBus",
+                    "Then the " + Names.lineName(timetable, timetable.routeOf(next.line)) + " at " + at(next.from)
+                            + " from " + Names.stopWithCode(timetable, next.fromStop));
+        }
     }
 
     private static String compared(long gain, boolean arriveBy) {
@@ -296,11 +482,9 @@ final class RoadViews {
         return new double[] {timetable.stopLat[stop] / 1e6, timetable.stopLon[stop] / 1e6};
     }
 
-    /** The way to the car or on from it. */
-    private Json partOf(Trip trip, double[] ends, String name) {
-        Json json = Json.object()
-                .put("trip", TripViews.open(trip, ends, name).id)
-                .put("chips", TripViews.chips(timetable, trip, ends));
+    /** The first bus on the way to the car or on from it. */
+    private Json partOf(Trip trip) {
+        Json json = Json.object();
         List<Trip.Leg> rides = trip.rides();
         if (rides.isEmpty()) {
             return json;

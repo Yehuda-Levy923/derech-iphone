@@ -2,6 +2,7 @@
 import { get, set } from './store.js';
 
 let watch = null;
+let startedAt = 0;
 let users = 0;
 let latest = null;
 let denied = false;
@@ -36,6 +37,7 @@ function stop() {
 function begin() {
   if (watch !== null || !users || document.hidden || !navigator.geolocation) return;
   set('askedPlace', true);
+  startedAt = now();
   watch = navigator.geolocation.watchPosition(found, failed, { enableHighAccuracy: true, maximumAge: 5000, timeout: 30000 });
 }
 
@@ -60,6 +62,9 @@ export const wasAsked = () => get('askedPlace');
 
 /** The position if it is at most this many seconds old, or null. */
 export const recent = age => latest && now() - latest.at < age ? latest : null;
+
+/** Whether the phone has only just begun to find out where it is. */
+export const isLooking = () => watch !== null && now() - startedAt < 20 && !recent(90);
 
 /** The same as a latitude and longitude for questions to the route search. */
 export function here(age = 900) {

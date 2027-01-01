@@ -282,6 +282,31 @@ final class Tremp {
         return offer.bestArrival > busArrival - MIN_GAIN ? null : offer;
     }
 
+    /**
+     * Whether being sooner at the place to meet a driver gets the user there sooner.
+     *
+     * @param onward the way on after the ride, or null if it goes all the way
+     */
+    static boolean helpsBefore(
+            Timetable timetable,
+            Planner.Options options,
+            Planner.LiveTrips liveTrips,
+            Offer offer,
+            Trip.Leg car,
+            Trip onward,
+            double[] to) {
+        if (!car.car.isFlexible) {
+            return false;
+        }
+        if (onward == null || onward.rideCount() == 0) {
+            return true;
+        }
+        long out = car.to + car.car.spareSeconds - (offer.busArrival - offer.bestArrival);
+        Trip sooner = new Planner(timetable, options.withAim(Planner.FAST), liveTrips, out)
+                .onward(new int[] {car.toStop}, new long[] {out}, to[0], to[1], 0);
+        return sooner != null && sooner.arrival() <= onward.arrival() - MIN_GAIN;
+    }
+
     /** At most one offer along the trip and one away from it. */
     static List<Offer> offersFor(
             Timetable timetable,

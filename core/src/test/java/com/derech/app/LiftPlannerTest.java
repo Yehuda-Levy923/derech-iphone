@@ -170,4 +170,65 @@ public class LiftPlannerTest {
                 .meetingToArriveBy(at("07:30"), at("07:00"))
                 .isEmpty());
     }
+
+    /** A bus that left stop 8 at 7:00 and is on its way to the road. */
+    private static LiftPlanner fromBus(Timetable timetable, double[] driverStart, double[] to, String now) {
+        Trip.Leg bus = new Trip.Leg();
+        while (!"bus".equals(timetable.text(timetable.routeShortName[timetable.routeOf(++bus.line)]))) {
+            assertTrue(bus.line < timetable.lineCount());
+        }
+        bus.trip = timetable.lineStart[bus.line];
+        bus.day = TestFeed.SUNDAY;
+        int pattern = timetable.linePattern[bus.line];
+        bus.alight = timetable.patternLength(pattern) - 1;
+        bus.fromStop = timetable.stopAt(pattern, 0);
+        bus.toStop = timetable.stopAt(pattern, bus.alight);
+        StopsAhead ahead = StopsAhead.of(timetable, bus, RideGuide.legTimes(timetable, bus, null, null), at(now));
+        Planner planner = new Planner(timetable, new Planner.Options(), null, at(now));
+        return new LiftPlanner(timetable, planner, ahead, driverStart, ROAD_END, to, 60);
+    }
+
+    @Test
+    public void getsOffTheBusToMeetTheDriver() throws IOException {
+        Timetable timetable =
+                feed.line("bus", "daily", new int[] {8, 2, 9}, 10, "07:00").build();
+
+        LiftPlanner.Lift lift = fromBus(timetable, ROAD_START, ROAD_END, "07:05")
+                .meeting(at("07:05"), at("07:05"))
+                .get(0);
+
+        assertEquals("the car can't be at the first stop any sooner", at("07:15"), lift.carAt, 30);
+        assertEquals(2, timetable.stopCode[lift.meetAt]);
+        Trip whole = lift.asTrip(0);
+        assertEquals("starts on the bus", 8, timetable.stopCode[whole.legs.get(0).fromStop]);
+        assertEquals(1, whole.cars().size());
+        assertEquals(1, whole.rideCount());
+        assertEquals(lift.arrive(), whole.arrival());
+    }
+
+    @Test
+    public void changesBusesToMeetTheDriver() throws IOException {
+        Timetable timetable = feed.stop(7, 31.1, 34.8)
+                .line("bus", "daily", new int[] {7, 8}, 10, "07:00")
+                .line("feeder", "daily", new int[] {8, 2}, 10, "07:20")
+                .build();
+
+        LiftPlanner.Lift lift = fromBus(timetable, ROAD_START, ROAD_END, "07:05")
+                .meeting(at("07:05"), at("07:05"))
+                .get(0);
+
+        assertEquals(2, lift.before.rideCount());
+        assertEquals(at("07:30"), lift.meetBy, 30);
+        assertEquals(lift.meetBy, lift.carAt);
+    }
+
+    @Test
+    public void stopsBehindTheBusDontCount() throws IOException {
+        Timetable timetable =
+                feed.line("bus", "daily", new int[] {8, 2, 9}, 10, "07:00").build();
+
+        assertTrue(fromBus(timetable, ROAD_START, ROAD_END, "07:14")
+                .meeting(at("07:14"), at("07:14"))
+                .isEmpty());
+    }
 }

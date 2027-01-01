@@ -38,7 +38,7 @@ It updates itself, and gets each night's new timetable when you open it.
 - Says what each route costs, with free changes and discounts counted.
 - One tap switches between the fastest, cheapest and easiest route, the fewest changes, the least walking and the lowest chance of missing a bus.
 - Follows your ride and tells you when to leave, when the bus is coming and when to get off. If you miss a change, it finds a new route.
-- When someone can drive you part of the way, finds where to get into their car and where to get out.
+- When someone can drive you part of the way, finds where to get into their car and where to get out. That also works when you're on a bus already, and it says where a tremp could help. Derech then follows the whole trip and says when the driver should set off.
 - Shows live buses on a map, and the next departures at any stop.
 - Finds the last way home before Shabbat, holidays and the end of the day.
 

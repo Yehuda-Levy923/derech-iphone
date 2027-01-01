@@ -24,41 +24,73 @@ final class RideStep {
 
     static RideSteps stepsOf(
             Timetable timetable,
-            Planner.Options options,
-            Trip trip,
+            RideStage stage,
             int leg,
             boolean riding,
             List<PastRide> past,
             PastRide aboard,
             LiveFeed live,
             List<LiveFeed.Eta> etas,
-            double[] ends,
-            String name,
             long now) {
         RideSteps steps = new RideSteps();
         for (PastRide pastRide : past) {
             steps.steps.add(boardedStep(timetable, pastRide));
             steps.steps.add(leftStep(timetable, pastRide));
         }
+        if (stage.isInCar) {
+            if (aboard == null) {
+                aboard = new PastRide();
+                aboard.leg = stage.car;
+            }
+            steps.steps.add(boardedStep(timetable, aboard));
+        }
+        List<Trip.Leg> rides = stage.ride.rides();
+        boolean isOnBus = stage.car == null && leg < rides.size() && riding;
+        if (isOnBus) {
+            if (aboard == null) {
+                aboard = new PastRide();
+                aboard.leg = rides.get(leg);
+            }
+            steps.steps.add(boardedStep(timetable, aboard));
+        }
+        steps.currentIndex = steps.steps.size();
+        steps.steps.add(null);
+        if (stage.car == null && leg < rides.size() && !riding) {
+            Trip.Leg ride = rides.get(leg);
+            steps.steps.add(rideStep(timetable, ride, RideGuide.legTimes(timetable, ride, live, etas)));
+        } else if (stage.car != null && !stage.isInCar) {
+            steps.steps.add(getOutStep(timetable, stage.car, stage));
+        }
+        boolean isWalkingAlready = stage.car == null && leg >= rides.size();
+        addUpcoming(steps, timetable, stage, stage.car == null ? leg + 1 : 0, isWalkingAlready, live, etas, now);
+        if (stage.nextCar != null) {
+            steps.steps.add(meetStep(timetable, stage.nextCar));
+            steps.steps.add(getOutStep(timetable, stage.nextCar, stage));
+            Trip rest = stage.rest();
+            RideStage after = RideStage.of(timetable, rest, stage.wholeEnds, stage.wholeName, true);
+            addUpcoming(steps, timetable, after, 0, false, live, etas, now);
+        }
+        return steps;
+    }
+
+    /** Adds the steps of the buses that are still to come, and the walk after them. */
+    private static void addUpcoming(
+            RideSteps steps,
+            Timetable timetable,
+            RideStage stage,
+            int firstRide,
+            boolean isWalkingAlready,
+            LiveFeed live,
+            List<LiveFeed.Eta> etas,
+            long now) {
+        Trip trip = stage.ride;
         List<Trip.Leg> rides = trip.rides();
-        Trip.Leg last = trip.legs.get(trip.legs.size() - 1);
-        boolean tail = last.walk && last.metres >= 15;
-        for (int i = leg; i < rides.size(); i++) {
+        long arrivedAt = trip.startTime;
+        for (int i = firstRide; i < rides.size(); i++) {
             Trip.Leg ride = rides.get(i);
             LegTracker.LegTimes times = RideGuide.legTimes(timetable, ride, live, etas);
-            if (i == leg && riding) {
-                if (aboard == null) {
-                    aboard = new PastRide();
-                    aboard.leg = ride;
-                }
-                steps.steps.add(boardedStep(timetable, aboard));
-                steps.currentIndex = steps.steps.size();
-                steps.steps.add(null);
-                continue;
-            }
-            if (i == leg) {
-                steps.currentIndex = steps.steps.size();
-                steps.steps.add(null);
+            if (i == 0) {
+                steps.steps.add(boardAfterCar(timetable, stage, ride, times));
             } else {
                 steps.steps.add(boardStep(
                         timetable,
@@ -71,26 +103,82 @@ final class RideStep {
             }
             steps.steps.add(rideStep(timetable, ride, times));
         }
-        if (leg >= rides.size()) {
-            steps.currentIndex = steps.steps.size();
-            steps.steps.add(null);
-        } else if (tail) {
-            LegTracker.LegTimes times = RideGuide.legTimes(timetable, rides.get(rides.size() - 1), live, etas);
-            RideStep step = new RideStep();
-            step.headline = "Walk " + Names.formatMinutes(Math.max(60, last.seconds()));
-            step.detail = "to " + name + ", " + Names.formatDistance(last.metres);
-            step.warning = Footpaths.isGuess(timetable, last, ends) ? RideGuide.GUESSED_WALK : null;
-            step.next = "You'd be there at " + IsraelTime.formatTime(times.to + last.seconds());
-            step.mapPoints = new int[] {rides.get(rides.size() - 1).toStop};
-            step.mapEnd = new double[] {ends[2], ends[3]};
-            steps.steps.add(step);
+        Trip.Leg last = trip.legs.get(trip.legs.size() - 1);
+        if (isWalkingAlready || !last.walk || last.metres < 15) {
+            return;
         }
-        return steps;
+        if (!rides.isEmpty()) {
+            arrivedAt = RideGuide.legTimes(timetable, rides.get(rides.size() - 1), live, etas).to;
+        }
+        RideStep step = new RideStep();
+        step.headline = "Walk " + Names.formatMinutes(Math.max(60, last.seconds()));
+        step.detail = "to " + stage.name + ", " + Names.formatDistance(last.metres);
+        step.warning = Footpaths.isGuess(timetable, last, stage.ends) ? RideGuide.GUESSED_WALK : null;
+        step.next = "You'd be there at " + IsraelTime.formatTime(arrivedAt + last.seconds());
+        step.mapPoints = last.fromStop < 0 ? new int[0] : new int[] {last.fromStop};
+        step.mapEnd = new double[] {stage.ends[2], stage.ends[3]};
+        steps.steps.add(step);
+    }
+
+    private static RideStep meetStep(Timetable timetable, Trip.Leg car) {
+        RideStep step = new RideStep();
+        step.headline = "Meet the driver at " + IsraelTime.formatTime(car.from);
+        step.detail = "at " + Names.stopWithCode(timetable, car.fromStop);
+        step.next = car.car.isFlexible && car.car.secondsToMeet > 0
+                ? "They set off at " + IsraelTime.formatTime(car.from - car.car.secondsToMeet)
+                : "";
+        step.mapPoints = new int[] {car.fromStop};
+        return step;
+    }
+
+    private static RideStep getOutStep(Timetable timetable, Trip.Leg car, RideStage stage) {
+        RideStep step = new RideStep();
+        step.headline =
+                car.toStop < 0 ? "Ride to " + stage.wholeName : "Get out at " + Names.stopName(timetable, car.toStop);
+        step.detail = (car.toStop < 0 ? "About " : "Stop " + timetable.stopCode[car.toStop] + ", about ")
+                + IsraelTime.formatTime(car.to);
+        step.next = Names.formatMinutes(Math.max(60, car.seconds())) + " in the car";
+        step.mapPoints = stopsOf(car);
+        step.mapEnd = car.toStop < 0 ? new double[] {stage.wholeEnds[2], stage.wholeEnds[3]} : null;
+        return step;
+    }
+
+    private static int[] stopsOf(Trip.Leg leg) {
+        if (leg.fromStop >= 0 && leg.toStop >= 0) {
+            return new int[] {leg.fromStop, leg.toStop};
+        }
+        return leg.fromStop < 0 && leg.toStop < 0 ? new int[0] : new int[] {Math.max(leg.fromStop, leg.toStop)};
+    }
+
+    private static RideStep boardAfterCar(
+            Timetable timetable, RideStage stage, Trip.Leg leg, LegTracker.LegTimes times) {
+        RideStep step = new RideStep();
+        Trip.Leg walk = stage.ride.legs.get(0);
+        step.bus = leg;
+        step.markerColor = times.live ? 1 : 2;
+        step.headline = "Take the " + Names.lineName(timetable, timetable.routeOf(leg.line)) + " at "
+                + IsraelTime.formatTime(times.from);
+        step.detail = !walk.walk || walk.metres < 15
+                ? "From where you get out, " + Names.stopWithCode(timetable, leg.fromStop)
+                : "Walk " + Names.formatMinutes(Math.max(60, walk.seconds())) + ", "
+                        + Names.formatDistance(walk.metres) + ", to "
+                        + Names.stopWithCode(timetable, leg.fromStop);
+        step.mapPoints = new int[] {leg.fromStop};
+        return step;
     }
 
     private static RideStep boardedStep(Timetable timetable, PastRide pastRide) {
         RideStep step = new RideStep();
         step.done = true;
+        if (pastRide.leg.car != null) {
+            step.headline = "Got in the car"
+                    + (pastRide.boardedAt == 0 ? "" : " at " + IsraelTime.formatTime(pastRide.boardedAt));
+            step.detail = pastRide.leg.fromStop < 0
+                    ? "where you started"
+                    : "at " + Names.stopWithCode(timetable, pastRide.leg.fromStop);
+            step.mapPoints = pastRide.leg.fromStop < 0 ? stopsOf(pastRide.leg) : new int[] {pastRide.leg.fromStop};
+            return step;
+        }
         step.bus = pastRide.leg;
         String lineName = Names.lineName(timetable, timetable.routeOf(pastRide.leg.line));
         step.headline = pastRide.boardedAt == 0
@@ -109,6 +197,13 @@ final class RideStep {
     private static RideStep leftStep(Timetable timetable, PastRide pastRide) {
         RideStep step = new RideStep();
         step.done = true;
+        if (pastRide.leg.car != null) {
+            step.headline = "Got out at " + Names.stopName(timetable, pastRide.leg.toStop);
+            step.detail = "Stop " + timetable.stopCode[pastRide.leg.toStop] + ", at "
+                    + IsraelTime.formatTime(pastRide.leftAt);
+            step.mapPoints = stopsOf(pastRide.leg);
+            return step;
+        }
         step.bus = pastRide.leg;
         step.headline = "Got off at " + Names.stopName(timetable, pastRide.leg.toStop);
         step.detail = "Stop "

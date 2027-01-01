@@ -122,7 +122,9 @@ final class Fares {
         int trainStart = -1;
         for (int i = 0; i < trip.legs.size(); i++) {
             Trip.Leg leg = trip.legs.get(i);
-            if (leg.walk) {
+            if (!leg.isBus()) {
+                // Leaving a station ends the train journey.
+                trainStart = leg.walk ? trainStart : -1;
                 continue;
             }
             int route = timetable.routeOf(leg.line);
@@ -222,7 +224,7 @@ final class Fares {
         }
         Json rides = Json.array();
         for (int i = 0; i < trip.legs.size(); i++) {
-            if (!trip.legs.get(i).walk) {
+            if (trip.legs.get(i).isBus()) {
                 rides.add(describeLeg(price, i, profile));
             }
         }
@@ -240,28 +242,6 @@ final class Fares {
             return "";
         }
         return (price.exact ? "" : "about ") + format(price.total(profile));
-    }
-
-    /**
-     * The price of the buses before a ride in someone's car and after it, either of which may be null.
-     * Null if there is nothing to pay or to show.
-     */
-    static String labelWithRide(Timetable timetable, Trip before, Trip after, int profile) {
-        if (profile == HIDDEN) {
-            return null;
-        }
-        int total = 0;
-        boolean isExact = true;
-        long freeUntil = 0;
-        for (Trip trip : new Trip[] {before, after}) {
-            if (trip != null) {
-                Price price = priceOf(timetable, trip, freeUntil);
-                total += price.total(profile);
-                isExact &= price.exact;
-                freeUntil = price.freeUntil;
-            }
-        }
-        return total == 0 ? null : (isExact ? "" : "about ") + format(total);
     }
 
     /** What one ride of several adds to the price. */

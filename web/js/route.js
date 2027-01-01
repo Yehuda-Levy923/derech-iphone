@@ -348,11 +348,16 @@ async function searchRange(start, goal, current) {
     // Comparing a whole day twice would take longer than waiting for the walks.
     const hasNewWalks = await inTime(measured);
     if (!current()) return;
-    const found = await find();
+    let found = await find();
     if (!found) return;
-    // This takes a while to search again, so only once.
-    const hasLateWalks = !hasNewWalks && await measured;
-    if ((await freshWalks(found.walks) || hasLateWalks) && current()) await find();
+    let hasMoreWalks = !hasNewWalks && await measured;
+    // This takes a while to search again, so only twice.
+    for (let round = 0; round < 2 && found && current(); round++) {
+      hasMoreWalks = await freshWalks(found.walks) || hasMoreWalks;
+      if (!current() || !hasMoreWalks) break;
+      found = await find();
+      hasMoreWalks = false;
+    }
   } catch (error) {
     if (!current()) return;
     message = `Something went wrong: ${error.message}`;

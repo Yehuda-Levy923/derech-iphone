@@ -292,17 +292,18 @@ export class TileMap {
     }
   }
 
-  paintTrack(context, { points, color, walk }, theme) {
+  paintTrack(context, { points, color, walk, car }, theme) {
+    const isDotted = walk || car;
     context.beginPath();
     for (let i = 0; i < points.length; i += 2) {
       context.lineTo(this.screenX(points[i + 1] / 1e6), this.screenY(points[i] / 1e6));
     }
     context.lineJoin = context.lineCap = 'round';
     context.strokeStyle = theme('--bg');
-    context.lineWidth = walk ? 7 : 9;
-    if (!walk) context.stroke();
-    context.setLineDash(walk ? [1, 9] : []);
-    context.strokeStyle = walk ? theme('--ink') : color;
+    context.lineWidth = isDotted ? 7 : 9;
+    if (!isDotted) context.stroke();
+    context.setLineDash(isDotted ? [1, 9] : []);
+    context.strokeStyle = walk ? theme('--ink') : car ? theme('--accent') : color;
     context.lineWidth = 5;
     context.stroke();
     context.setLineDash([]);

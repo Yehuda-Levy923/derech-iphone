@@ -15,6 +15,7 @@ final class RideGuide {
     static final int IN_CAR = 5;
     static final int LAST_WALK = 6;
     static final int ARRIVED = 7;
+    static final int MEET = 8;
 
     private static final int UNKNOWN_SHARE = -1;
     static final String GUESSED_WALK = "The walk is a straight-line guess, so allow more time";
@@ -54,6 +55,49 @@ final class RideGuide {
         // Keep durations on one line.
         guide.headline = guide.headline.replace(" min", "\u00A0min").replace(" h", "\u00A0h");
         return guide;
+    }
+
+    /**
+     * What to do about the car: meet it, or get out of it.
+     *
+     * @param outAt when it is where the user gets out
+     */
+    static RideGuide atCar(Timetable timetable, RideStage stage, double[] here, long outAt, long now) {
+        RideGuide guide = new RideGuide();
+        Trip.Leg car = stage.car;
+        String out = car.toStop < 0 ? stage.name : Names.stopWithCode(timetable, car.toStop);
+        guide.arrival = stage.arrivalAfter(car, outAt);
+        if (!stage.isInCar) {
+            guide.kind = MEET;
+            guide.target = stage.meetingPlace(timetable);
+            guide.headline =
+                    car.from - now < 60 ? "The driver should be here" : "The driver comes " + inOrAt(car.from, now);
+            guide.detail = "Get in "
+                    + (car.fromStop < 0 ? "where you started" : "at " + Names.stopWithCode(timetable, car.fromStop));
+            guide.next = (car.toStop < 0 ? "Then ride to " : "Then get out at ") + out + ", about "
+                    + IsraelTime.formatTime(outAt);
+            return guide;
+        }
+        guide.target = RideStage.placeAfter(timetable, car, stage.ends);
+        int metres = here == null ? -1 : metresBetween(here, guide.target);
+        if (car.toStop < 0 && metres >= 0 && metres < 100) {
+            guide.kind = ARRIVED;
+            guide.headline = "You're there";
+            guide.detail = stage.name;
+            guide.arrival = now;
+            return guide;
+        }
+        guide.kind = IN_CAR;
+        guide.headline = car.toStop < 0 ? "Stay in the car" : "Get out at " + Names.stopName(timetable, car.toStop);
+        guide.detail = (car.toStop < 0 ? "to " + out : "Stop " + timetable.stopCode[car.toStop])
+                + ", about "
+                + IsraelTime.formatTime(outAt)
+                + (metres < 0 ? "" : ", " + Names.formatDistance(metres) + " away in a straight line");
+        return guide;
+    }
+
+    private static String inOrAt(long at, long now) {
+        return at - now < 3600 ? "in " + Names.formatMinutes(at - now) : "at " + IsraelTime.formatTime(at);
     }
 
     private static RideGuide compute(

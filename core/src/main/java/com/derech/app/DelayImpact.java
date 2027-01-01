@@ -290,6 +290,23 @@ final class DelayImpact {
         text = message.append(tremp).toString();
     }
 
+    /** What was said, as text to compare with after the app was closed. */
+    String saveNews() {
+        return kind + " " + (alreadyMissed ? 1 : 0) + " " + offeredArrival + " " + fearedArrival + " " + missedBus;
+    }
+
+    /** Reads what {@link #saveNews} wrote. */
+    static DelayImpact restoreNews(String text) {
+        String[] fields = text.split(" ", 5);
+        DelayImpact said = new DelayImpact();
+        said.kind = Integer.parseInt(fields[0]);
+        said.alreadyMissed = fields[1].equals("1");
+        said.offeredArrival = Long.parseLong(fields[2]);
+        said.fearedArrival = Long.parseLong(fields[3]);
+        said.missedBus = fields[4];
+        return said;
+    }
+
     /**
      * Whether this is worth alerting about again. Ignores small swings and changes that cancel out.
      */

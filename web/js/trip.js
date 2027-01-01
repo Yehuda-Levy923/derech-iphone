@@ -43,6 +43,7 @@ export function openTrip(id) {
   function draw(answer) {
     if (!answer) return;
     trip = answer;
+    const last = trip.legs[trip.legs.length - 1];
     replace(view.heading, 'To ', h('bdi', null, trip.name));
     replace(content,
       h('div.pad', null,
@@ -53,10 +54,11 @@ export function openTrip(id) {
         trip.stay && h('div.small.muted', null, trip.stay)),
       trip.broken && h('div.block', null, h('div.bad.medium', null, trip.broken),
         button('Find another way from here', () => rescue()), onward),
-      trip.canStart && h('button.button.main', { onclick: () => startRide(id) }, 'Start ride'),
-      (trip.aboard || trip.unsure) && button(trip.unsure ? "I'm on it already" : "I'm on the bus", () => startRide(id, true)),
-      trip.legs.map(leg => leg.walk ? walk(leg) : ride(leg)),
-      trip.legs[trip.legs.length - 1]?.walk && h('div.leg', null, h('div.at', null, trip.arrive), h('div.what', { style: 'border-color:transparent' }, h('div.bold', { style: 'font-size:18px' }, h('bdi', null, trip.name)))),
+      trip.canStart && h('button.button.main', { onclick: () => startRide(id, trip.startsAboard) }, trip.startsAboard ? "I'm on it: start ride" : 'Start ride'),
+      !trip.startsAboard && (trip.aboard || trip.unsure) && button(trip.unsure ? "I'm on it already" : "I'm on the bus", () => startRide(id, true)),
+      trip.legs.map(leg => leg.walk ? walk(leg) : leg.car ? car(leg) : ride(leg)),
+      (last?.walk || last?.car) && h('div.leg', null, h('div.at', null, trip.arrive), h('div.what', { style: 'border-color:transparent' }, h('div.bold', { style: 'font-size:18px' }, h('bdi', null, trip.name)))),
+      trip.note && h('div.pad.small.muted', null, trip.note),
       section('Map'));
     drawAnswer(map, trip.map);
     map.setUser(location.recent(300));
@@ -81,6 +83,21 @@ export function openTrip(id) {
       leg.warning && h('div.small.warn.medium', null, leg.warning),
       h('div.small.muted', null, leg.distance, '  ',
         h('a.link', { href: walkingDirections(leg.lat, leg.lon), target: '_blank', rel: 'noopener', style: 'text-decoration:none' }, 'Directions'))));
+  }
+
+  function car(leg) {
+    const name = content => h('div.medium', { style: 'font-size:18px' }, content);
+    return [
+      h('div.leg.foot', null, h('div.at', null, leg.from), h('div.what', { style: 'border-color:var(--accent)' },
+        h('div.small.muted', null, leg.board ? 'Get in the car at' : 'Get in the car'),
+        leg.board ? h('button', { onclick: () => openStop(leg.board) }, h('span.medium', { style: 'font-size:18px' }, stop(leg.board, true)))
+          : name(leg.start ? h('bdi', null, leg.start) : 'Where you start'),
+        leg.driverLeaves && h('div.accent.medium', { style: 'margin-top:4px' }, leg.driverLeaves),
+        h('div.small.muted', { style: 'margin-top:4px' }, leg.length))),
+      leg.alight && h('div.leg', null, h('div.at', null, leg.until), h('div.what', { style: 'border-color:transparent' },
+        h('div.small.muted', null, 'Get out at'),
+        h('button', { onclick: () => openStop(leg.alight) }, h('span.medium', { style: 'font-size:18px' }, stop(leg.alight, true))))),
+    ];
   }
 
   const time = (leg, now, before) => h('div.at', null, leg.live && now !== before && h('span.was', null, before),
@@ -113,7 +130,7 @@ export function openTrip(id) {
     ];
   }
 
-  const rideIndex = leg => trip.legs.filter(other => !other.walk).indexOf(leg);
+  const rideIndex = leg => trip.legs.filter(other => !other.walk && !other.car).indexOf(leg);
 
   map.ontap = () => openMap({ trip: id });
   refresh();
