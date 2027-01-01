@@ -2653,6 +2653,147 @@ final class Planner {
         return best;
     }
 
+    /** Finds when each stop can be reached from a point, or {@link Long#MAX_VALUE} if not before {@code until}. */
+    long[] arrivals(double lat, double lon, long from, long until) {
+        backward = false;
+        Arrays.fill(egressSeconds, -1);
+        remaining = new int[timetable.stopCount()];
+        search(Timetable.toX(lon), Timetable.toY(lat), toPlannerTime(from), toPlannerTime(until), 99);
+        long[] times = new long[remaining.length];
+        for (int stop = 0; stop < times.length; stop++) {
+            int reached = Math.min(bestRide[stop], bestWalk[stop]);
+            times[stop] = reached < INFINITY ? baseMidnight + reached : Long.MAX_VALUE;
+        }
+        return times;
+    }
+
+    /**
+     * Finds how late one can be at each stop and still get to a point by a time, or {@link Long#MIN_VALUE}
+     * if that isn't possible from {@code from} on.
+     */
+    long[] latestAtStops(double lat, double lon, long arriveBy, long from) {
+        backward = true;
+        try {
+            Arrays.fill(egressSeconds, -1);
+            remaining = new int[timetable.stopCount()];
+            search(Timetable.toX(lon), Timetable.toY(lat), -toPlannerTime(arriveBy), 1 - toPlannerTime(from), 99);
+            long[] times = new long[remaining.length];
+            for (int stop = 0; stop < times.length; stop++) {
+                int reached = Math.min(bestRide[stop], bestWalk[stop]);
+                times[stop] = reached < INFINITY ? baseMidnight - reached : Long.MIN_VALUE;
+            }
+            return times;
+        } finally {
+            backward = false;
+        }
+    }
+
+    /**
+     * Finds the trip from a point to one of several stops that leaves as late as possible, where each
+     * ride counts for some time. Returns null if none of them can be reached.
+     *
+     * @param goals when to be at each stop at the latest, with what speaks against it taken off
+     * @param latest when to be at each stop at the latest
+     * @param from the earliest departure
+     */
+    Trip latestTo(int[] stops, long[] goals, long[] latest, double lat, double lon, long from) {
+        int x = Timetable.toX(lon);
+        int y = Timetable.toY(lat);
+        int[] seeds = new int[stops.length * 2];
+        int start = INFINITY;
+        for (int i = 0; i < stops.length; i++) {
+            seeds[i * 2] = stops[i];
+            seeds[i * 2 + 1] = -toPlannerTime(goals[i]);
+            start = Math.min(start, seeds[i * 2 + 1]);
+        }
+        backward = true;
+        setGoal(x, y, INFINITY, 0);
+        Arrival best = null;
+        int chosen = -1;
+        startSeeds = seeds;
+        try {
+            for (Arrival hit : search(0, 0, start, 1 - toPlannerTime(from), 99)) {
+                if (best == null
+                        || hit.time + SMALL_CHANGE_COST * hit.rides < best.time + SMALL_CHANGE_COST * best.rides) {
+                    best = hit;
+                }
+            }
+            for (int ride = best == null ? -1 : best.rideLabel;
+                    ride >= 0;
+                    ride = walkRide.items[rideWalk.items[ride]]) {
+                chosen = rideStop.items[ride];
+                if (rideTrip.items[ride] < 0) {
+                    break;
+                }
+            }
+        } finally {
+            startSeeds = null;
+            backward = false;
+        }
+        if (best == null) {
+            return null;
+        }
+        int leaveTime = -best.time;
+        Trip trip;
+        if (best.rides == 0) {
+            int seconds = egressSeconds[chosen];
+            trip = new Trip();
+            trip.legs.add(walkLeg(
+                    egressMetres(seconds), baseMidnight + leaveTime, baseMidnight + leaveTime + seconds, -1, chosen));
+        } else {
+            long arriveBy = 0;
+            for (int i = 0; i < stops.length; i++) {
+                arriveBy = stops[i] == chosen ? latest[i] : arriveBy;
+            }
+            trip = toStop(x, y, chosen, leaveTime, toPlannerTime(arriveBy), best.rides);
+        }
+        if (trip != null) {
+            trip.aim = options.aim;
+        }
+        return trip;
+    }
+
+    /** The stops within walking distance of another stop, as pairs of stop and seconds. */
+    IntList walksFrom(int stop) {
+        IntList reached = new IntList(256);
+        walks.startAt(stop);
+        while (walks.next()) {
+            reached.add(walks.stop);
+            reached.add(walkSeconds[walks.metres]);
+        }
+        return reached;
+    }
+
+    /** Walks from the last ride to another stop instead. */
+    void endAt(Trip trip, int stop, int seconds) {
+        Trip.Leg last = trip.legs.get(trip.legs.size() - 1);
+        trip.legs.set(
+                trip.legs.size() - 1,
+                walkLeg(egressMetres(seconds), last.from, last.from + seconds, last.fromStop, stop));
+    }
+
+    /** Like {@link #earliestBoarding}, but to a stop rather than a point. */
+    private Trip toStop(int x, int y, int stop, int leaveTime, int arriveBy, int rides) {
+        Arrays.fill(egressSeconds, -1);
+        IntList around = walksFrom(stop);
+        for (int i = 0; i < around.size; i += 2) {
+            egressSeconds[around.items[i]] = around.items[i + 1];
+        }
+        boundSeeds = around.trim();
+        try {
+            remaining = lowerBounds(0, 0, false, INFINITY, 0);
+        } finally {
+            boundSeeds = null;
+        }
+        List<Arrival> hits = search(x, y, leaveTime, arriveBy + 1, rides);
+        if (hits.isEmpty()) {
+            return null;
+        }
+        Trip trip = buildTrip(hits.get(hits.size() - 1));
+        trip.legs.get(trip.legs.size() - 1).toStop = stop;
+        return trip;
+    }
+
     private static boolean addTrip(List<Trip> trips, Trip trip) {
         for (int i = 0; i < trips.size(); i++) {
             if (trips.get(i).rideCount() > 0 && trips.get(i).sameRides(trip)) {

@@ -118,26 +118,66 @@ export function openAboard(goal) {
   });
 }
 
-const DETOURS = [0, 5, 10, 20];
+// Stopping at the side of the road takes a moment even if it's on the way.
+const DETOUR_SECONDS = [55, 300, 600, 1200];
+// When the driver sets off.
+const TO_MEET_ME = 0;
+const AT_A_TIME = 2;
 
-/** "I'm getting a ride": the best place to get out of a car that goes somewhere else. */
-export function openLift({ from, to, ends, when, arriveBy }) {
-  let driver = null;
-  let time = when; // null means now
-  let detour = 0;
+// What was said about the driver, for as long as the trip stays the same.
+let driver = {};
+
+/**
+ * "I'm getting a ride": the best places to get into someone's car and out of it.
+ *
+ * @param options.when null means now
+ * @param options.isNewDriver whether this is someone else than the last time
+ */
+export function openLift({ from, to, ends, when, arriveBy, isNewDriver }) {
+  const trip = [from, to].map(place => `${place.name} ${place.lat} ${place.lon}`).join();
+  if (isNewDriver || driver.trip !== trip) driver = { trip, detour: driver.detour ?? 1, setsOff: TO_MEET_ME };
+  if (driver.time?.at < now()) Object.assign(driver, { setsOff: TO_MEET_ME, time: null });
+  let time = when;
   let answer = null;
   let turn = 0;
-  const view = page('Ride part of the way');
-  const askDriver = () => choosePlace('Where is the driver going?', place => { driver = place; search(); });
+  const view = page('Getting a ride');
+  const isReady = () => driver.goal && (driver.start || !driver.joinsLater);
+
+  const askPlace = which => choosePlace(which === 'goal' ? 'Where is the driver going?' : 'Where does the driver start?', place => {
+    driver[which] = place;
+    search();
+  });
+  const placeField = (label, which) => h('button.block', { onclick: () => askPlace(which) }, h('div.small.muted', null, label),
+    h('div.one.medium', { style: 'font-size:17px', class: driver[which] ? '' : 'muted' }, driver[which] ? h('bdi', null, placeName(driver[which])) : 'Choose a place'));
 
   function draw() {
+    const { joinsLater } = driver;
+    const hasOwnTime = joinsLater && driver.setsOff !== TO_MEET_ME;
+    const earliest = hasOwnTime && !arriveBy && time?.at > now() && time.name;
     replace(view.list,
-      !driver && h('div.pad', null, "Say where the driver is going, to see the best place to get out."),
-      h('div.pad.small.muted', null, 'From ', h('bdi', null, placeName(from)), ' to ', h('bdi', null, to.name)),
-      h('button.block', { onclick: askDriver }, h('div.small.muted', null, 'The driver is going to'),
-        h('div.one.medium', { style: 'font-size:17px', class: driver ? '' : 'muted' }, driver ? h('bdi', null, driver.name) : 'Choose a place')),
+      !isReady() && h('div.pad', null, joinsLater
+        ? 'Say where the driver starts and ends, to see where to get in and out.'
+        : 'Say where the driver is going, to see the best place to get out.'),
+      h('div.pad.small.muted', null, 'From ', h('bdi', null, placeName(from)), earliest && ` (${earliest} or later)`, ' to ', h('bdi', null, to.name)),
+      segments(['I start with them', 'I get on later'], joinsLater ? 1 : 0, choice => {
+        driver.joinsLater = choice === 1;
+        search();
+        if (driver.joinsLater && !driver.start) askPlace('start');
+      }),
       h('div', { style: 'height:6px' }),
-      segments(['Leave now', 'Leave at', 'Arrive by'], !time ? 0 : arriveBy ? 2 : 1, choice => {
+      joinsLater && placeField('The driver starts from', 'start'),
+      placeField('The driver is going to', 'goal'),
+      joinsLater && [
+        h('div.pad.small.muted', { style: 'padding-bottom:6px' }, 'When does the driver set off?'),
+        segments(['To meet me', 'Now', 'At a time'], driver.setsOff, choice => {
+          const set = at => { driver.setsOff = choice; driver.time = at; search(); };
+          if (choice === AT_A_TIME) pickTime('The driver sets off', driver.time?.at || now() + 1800, set);
+          else set(null);
+        }),
+        driver.time && chosenTime(driver.time),
+      ],
+      h('div', { style: 'height:6px' }),
+      !hasOwnTime && segments(['Leave now', 'Leave at', 'Arrive by'], !time ? 0 : arriveBy ? 2 : 1, choice => {
         if (!choice) {
           time = null;
           arriveBy = false;
@@ -149,50 +189,97 @@ export function openLift({ from, to, ends, when, arriveBy }) {
           search();
         });
       }),
-      time && h('div.pad.accent.medium', { style: 'text-align:center;padding-bottom:0' }, time.name),
+      !hasOwnTime && time && chosenTime(time),
       h('div.pad.small.muted', { style: 'padding-bottom:6px' }, 'How far out of their way may they go?'),
-      segments(['Not at all', '5 min', '10 min', '20 min'], detour, choice => { detour = choice; search(); }),
-      driver && !answer && h('div.pad', null, 'Working out the best place to get out…'),
+      segments(['Not at all', '5 min', '10 min', '20 min'], driver.detour, choice => { driver.detour = choice; search(); }),
+      isReady() && !answer && h('div.pad', null, joinsLater ? 'Working out the best places to get in and out…' : 'Working out the best place to get out…'),
       answer?.message && h('div.pad', null, answer.message),
-      answer?.dropOffs && [
+      answer?.lifts && [
         h('div.pad.small.muted', { style: 'padding-bottom:0' }, answer.alone),
-        h('div.divided', null, answer.dropOffs.map(dropOff)),
-        h('div.pad.small.muted', null, "Driving times don't include traffic, so 5 to 15 min are added before the bus."),
+        h('div.divided', null, answer.lifts.map(answer.isJoining ? joining : together)),
+        h('div.pad.small.muted', null, answer.isJoining
+          ? `Driving times are estimates without traffic. Agree on the place with the driver${answer.isMeeting ? '.' : ', and be there 5 to 15 min early.'}`
+          : "Driving times don't include traffic, so 5 to 15 min are added before the bus."),
       ]);
   }
 
-  function dropOff(item, i) {
-    return h('button.item', { onclick: () => openTrip(item.trip) },
-      h('div.row', null, h('div.bold.grow', { style: `font-size:${i ? 22 : 30}px` }, item.title), item.fare && h('span.price', null, item.fare.text)),
-      item.gain && h('div.medium', { class: item.sooner ? 'live' : 'muted' }, item.gain),
-      h('div.accent.medium', { style: 'font-size:18px;margin-top:6px' }, item.worthIt
-        ? [i ? 'Or get out at ' : 'Get out at ', stop(item.stop, true), ', ', h('bdi', null, item.stop.city)]
-        : 'Skip the ride: the bus from near the start is as good'),
-      h('div.small.muted', null, item.drive),
-      h('div', { style: 'margin-top:8px' }, chips(item.chips)),
-      item.first && h('div.small.muted', { style: 'margin-top:6px' }, item.first),
-      h('div.small', { class: item.live ? 'live' : 'muted' }, item.live ? '● live' : '○ timetable only'));
+  const chosenTime = ({ name }) => h('div.pad.accent.medium', { style: 'text-align:center;padding-bottom:0' }, name);
+  const summary = (lift, isBest) => [
+    h('div.row', null, h('div.bold.grow', { style: `font-size:${isBest ? 30 : 22}px` }, lift.title), lift.price && h('span.price', null, lift.price)),
+    lift.gain && h('div.medium', { class: lift.isSooner ? 'live' : lift.isLater && answer.isJoining ? 'warn' : 'muted' }, lift.gain),
+  ];
+  const place = (words, at) => h('div.accent.medium', { style: 'font-size:18px' }, words, stop(at, true), ', ', h('bdi', null, at.city));
+  const getOut = (lift, words) => lift.after ? place(words, lift.after.stop)
+    : h('div.accent.medium', { style: 'font-size:18px' }, 'Stay in the car to ', h('bdi', null, to.name));
+  const firstRide = part => part?.first && [
+    h('div.small.muted', { style: 'margin-top:6px' }, part.first),
+    h('div.small', { class: part.live ? 'live' : 'muted' }, part.live ? '● live' : '○ timetable only'),
+  ];
+  /** A part of a result, which opens its trip if it has one. */
+  const part = (trip, style, ...content) => trip
+    ? h('button.item', { style, onclick: () => openTrip(trip.trip) }, content)
+    : h('div.item', { style }, content);
+
+  function together(lift, i) {
+    return part(lift.after, '', summary(lift, !i),
+      h('div', { style: 'margin-top:6px' }, lift.isWorthIt
+        ? getOut(lift, i ? 'Or get out at ' : 'Get out at ')
+        : h('div.accent.medium', { style: 'font-size:18px' }, 'Skip the ride: the bus from near the start is as good')),
+      h('div.small.muted', null, lift.inTheCar),
+      lift.after && h('div', { style: 'margin-top:8px' }, chips(lift.after.chips)),
+      firstRide(lift.after));
   }
+
+  function joining(lift, i) {
+    const { before, after } = lift;
+    const driverLeaves = answer.isMeeting && h('div.medium', null, `The driver sets off at ${lift.driverLeaves}`);
+    return h('div', null,
+      h('div.item', { style: 'padding-bottom:4px' }, summary(lift, !i),
+        h('div', { style: 'margin-top:8px' }, chips([...before?.chips || [], { ride: lift.ride }, ...after?.chips || []]))),
+      part(before, 'padding:8px 16px', before
+        ? [
+          place(i ? 'Or get in at ' : 'Get in at ', before.stop),
+          h('div', null, `Leave at ${before.leaveAt}, be there ${answer.isMeeting ? 'around' : 'by'} ${before.meetBy}`),
+          driverLeaves,
+          (!answer.isMeeting || lift.isCarLater) && h('div.small.muted', null, `The car should pass around ${lift.carAt}`),
+          firstRide(before),
+        ]
+        : [
+          h('div.accent.medium', { style: 'font-size:18px' }, from.here ? 'Get in where you are' : ['Get in at ', h('bdi', null, from.name)]),
+          driverLeaves,
+          h('div.small.muted', null, `The car should be there around ${lift.carAt}`),
+        ]),
+      part(after, 'padding:8px 16px 14px', getOut(lift, 'Get out at '), h('div.small.muted', null, lift.inTheCar), firstRide(after)));
+  }
+
+  /** The phone may be somewhere else than where the trip starts. */
+  const pointFor = async place => (place.here && from.here ? ends.slice(0, 2) : await pointOf(place));
 
   async function search() {
     const mine = ++turn;
     answer = null;
     draw();
-    if (!driver) return;
-    const point = driver.here ? ends.slice(0, 2) : [driver.lat, driver.lon];
-    await inTime(measureWalks([ends.slice(0, 2), ends.slice(2)]));
+    if (!isReady()) return;
+    const [driverGoal, driverStart] = [await pointFor(driver.goal), driver.joinsLater ? await pointFor(driver.start) : null];
+    await Promise.all([inTime(measureWalks([ends.slice(0, 2), ends.slice(2)])), freshPositions()]);
     if (mine !== turn) return;
+    if (!driverGoal || driver.joinsLater && !driverStart) {
+      answer = { message: "Couldn't find where you are. Choose a place instead." };
+      return draw();
+    }
     const found = await ask('lift', {
-      from: ends.slice(0, 2), to: ends.slice(2), driver: point, when: time?.at || now(), arriveBy, detour: DETOURS[detour], name: to.name,
+      from: ends.slice(0, 2), to: ends.slice(2), driverStart, driverGoal, when: time?.at || now(), arriveBy,
+      driverLeaves: driver.setsOff === TO_MEET_ME || !driver.joinsLater ? 0 : driver.time?.at || now(),
+      detour: DETOUR_SECONDS[driver.detour], name: to.name,
     });
     if (mine !== turn) return;
     answer = found;
     draw();
   }
 
-  draw();
+  search();
   open({ element: view.element });
-  if (!driver) askDriver();
+  if (!driver.goal) askPlace('goal');
 }
 
 /** Everything about one place to hitchhike from. */

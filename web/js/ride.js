@@ -263,7 +263,7 @@ function showRide() {
     const found = await location.locate();
     if (!found) return toast('Still finding where you are');
     const goal = view.end;
-    openLift({ from: HERE, to: { name: view.name, lat: goal[0], lon: goal[1] }, ends: [found.lat, found.lon, ...goal], when: null, arriveBy: false });
+    openLift({ from: HERE, to: { name: view.name, lat: goal[0], lon: goal[1] }, ends: [found.lat, found.lon, ...goal], when: null, arriveBy: false, isNewDriver: true });
   }
 
   function toNow() {

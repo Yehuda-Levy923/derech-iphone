@@ -242,6 +242,28 @@ final class Fares {
         return (price.exact ? "" : "about ") + format(price.total(profile));
     }
 
+    /**
+     * The price of the buses before a ride in someone's car and after it, either of which may be null.
+     * Null if there is nothing to pay or to show.
+     */
+    static String labelWithRide(Timetable timetable, Trip before, Trip after, int profile) {
+        if (profile == HIDDEN) {
+            return null;
+        }
+        int total = 0;
+        boolean isExact = true;
+        long freeUntil = 0;
+        for (Trip trip : new Trip[] {before, after}) {
+            if (trip != null) {
+                Price price = priceOf(timetable, trip, freeUntil);
+                total += price.total(profile);
+                isExact &= price.exact;
+                freeUntil = price.freeUntil;
+            }
+        }
+        return total == 0 ? null : (isExact ? "" : "about ") + format(total);
+    }
+
     /** What one ride of several adds to the price. */
     private static String describeLeg(Price price, int index, int profile) {
         if (price.of(index, profile) > 0) {

@@ -525,7 +525,7 @@ function drawResults() {
         again();
       });
     }),
-    button("I'm getting a ride part of the way", async () => openLift({
+    button("I'm getting a ride", async () => openLift({
       from, to, ends, arriveBy: mode === ARRIVE_BY,
       when: mode === LEAVE_NOW ? null : mode === BEST_TIME ? await ask('time', { at: Math.max(now(), range.at) }) : chosen,
     })),

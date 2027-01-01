@@ -67,7 +67,7 @@ function walkIcon() {
 export function chips(list) {
   return h('div.chips', null, list.map((chip, i) => [
     i > 0 && h('span.then', { textContent: '›' }),
-    chip.walk ? h('span.walk', null, walkIcon(), ' ' + chip.walk) : badge(chip.badge),
+    chip.walk ? h('span.walk', null, walkIcon(), ' ' + chip.walk) : chip.ride ? h('span.ride', null, chip.ride) : badge(chip.badge),
   ]));
 }
 

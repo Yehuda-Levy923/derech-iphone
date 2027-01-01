@@ -127,124 +127,172 @@ final class RoadViews {
                 name);
     }
 
-    private String dayLabel(long at) {
+    private String dayAndHour(long at) {
         int day = IsraelTime.dayOf(at);
         int today = IsraelTime.dayOf(now);
-        return day == today ? "" : Names.formatDate(day, today).toLowerCase() + " ";
+        return (day == today ? "" : Names.formatDate(day, today).toLowerCase() + " ") + at(at);
     }
 
     private static String at(long time) {
         return IsraelTime.formatTime(time);
     }
 
-    /** The best places to get out of a car that is going somewhere else. */
+    /** The best places to get into someone's car and out of it. */
     Json lift(Args args) {
         double[] from = args.point("from");
         double[] to = args.point("to");
-        double[] driver = args.point("driver");
+        double[] driverStart = args.point("driverStart");
+        double[] driverGoal = args.point("driverGoal");
         long when = args.time("when");
         boolean arriveBy = args.is("arriveBy");
+        // When the driver sets off, or 0 if that is up to the user.
+        long driverLeaves = args.time("driverLeaves");
         int detour = args.number("detour", 0);
-        Planner.Options options = Settings.options();
-        LiveFeed live = Math.abs(when - now) < 5400 ? Live.feed() : null;
-        List<LiftPlanner.DropOff> found =
-                LiftPlanner.dropOffs(timetable, options, live, from, driver, to, when, arriveBy, now, detour);
-        List<Trip> buses = Planner.withUsualDelays(timetable, options, live, when)
-                .plan(from[0], from[1], to[0], to[1], when, arriveBy, 1, null);
-        Trip bus = buses.isEmpty() || arriveBy && buses.get(0).departure() < now ? null : buses.get(0);
-        Json json = Json.object();
+        boolean isJoining = !LiftPlanner.startsTogether(from, driverStart);
+        if (isJoining && driverLeaves > 0) {
+            when = LiftPlanner.earliestStart(arriveBy ? now : when, driverLeaves);
+            arriveBy = false;
+        }
+        Planner planner = plannerAt(when);
+        LiftPlanner lifts = new LiftPlanner(timetable, planner, from, driverStart, driverGoal, to, detour);
+        List<LiftPlanner.Lift> found = !isJoining
+                ? lifts.startingTogether(when, arriveBy, now)
+                : driverLeaves > 0 ? lifts.joining(driverLeaves, when) : lifts.meeting(when, arriveBy, now);
         if (found.isEmpty()) {
-            return json.put("message", noDropOff(args, options, from, driver, to, when, arriveBy, detour));
+            if (arriveBy) {
+                return message(tooLate(when, from, driverStart, driverGoal, to, detour));
+            }
+            Trip bus = isJoining ? byBus(planner, from, to, when, false) : null;
+            return message((!isJoining
+                            ? "No way found from anywhere on that drive."
+                            : driverLeaves > 0
+                                    ? "You can't get to that drive before the car passes."
+                                    : "There's nowhere on that drive that you can get to.")
+                    + (bus == null ? "" : " By bus alone you'd arrive at " + dayAndHour(bus.arrival()) + "."));
         }
-        json.put(
-                "alone",
-                bus == null
-                        ? arriveBy ? "By bus alone you can't make it." : "By bus alone there is no way."
-                        : arriveBy
-                                ? "By bus alone you'd leave by " + at(bus.departure()) + "."
-                                : "By bus alone you'd arrive at " + at(bus.arrival()) + ".");
         Json rows = Json.array();
-        for (LiftPlanner.DropOff dropOff : found) {
-            rows.add(dropOff(dropOff, bus, arriveBy, to, args.text("name")));
+        Trip bus = null;
+        Trip firstBus = null;
+        for (int i = 0; i < found.size(); i++) {
+            LiftPlanner.Lift lift = found.get(i);
+            if (i == 0 || isJoining) {
+                bus = byBus(planner, from, to, isJoining && !arriveBy ? Math.max(lift.leaveAt, when) : when, arriveBy);
+                firstBus = i == 0 ? bus : firstBus;
+            }
+            rows.add(lift(lift, bus, arriveBy, from, to, args.text("name")));
         }
-        return json.put("dropOffs", rows);
+        return Json.object()
+                .put("isJoining", isJoining)
+                .put("isMeeting", isJoining && driverLeaves == 0)
+                .put("alone", byBusAlone(firstBus, arriveBy, isJoining))
+                .put("lifts", rows);
     }
 
-    private String noDropOff(
-            Args args,
-            Planner.Options options,
-            double[] from,
-            double[] driver,
-            double[] to,
-            long when,
-            boolean arriveBy,
-            int detour) {
-        if (!arriveBy) {
-            return "No way found from anywhere on that drive.";
-        }
-        List<LiftPlanner.DropOff> soonest =
-                LiftPlanner.dropOffs(timetable, options, Live.feed(), from, driver, to, now, false, now, detour);
-        return "You can't be there by "
-                + dayLabel(when)
-                + at(when)
-                + (soonest.isEmpty()
-                        ? "."
-                        : ". Leaving now, the soonest is " + at(soonest.get(0).trip.arrival()) + ".");
+    private static Json message(String text) {
+        return Json.object().put("message", text);
     }
 
-    private Json dropOff(LiftPlanner.DropOff dropOff, Trip bus, boolean arriveBy, double[] to, String name) {
-        double lat = timetable.stopLat[dropOff.stop] / 1e6;
-        double lon = timetable.stopLon[dropOff.stop] / 1e6;
-        TripViews.Open open = TripViews.open(dropOff.trip, new double[] {lat, lon, to[0], to[1]}, name);
+    private Planner plannerAt(long when) {
+        LiveFeed live = Math.abs(when - now) < 5400 ? Live.feed() : null;
+        return Planner.withUsualDelays(timetable, Settings.options(), live, when);
+    }
+
+    private Trip byBus(Planner planner, double[] from, double[] to, long when, boolean arriveBy) {
+        List<Trip> trips = planner.plan(from[0], from[1], to[0], to[1], when, arriveBy, 1, null);
+        return trips.isEmpty() || arriveBy && trips.get(0).departure() < now ? null : trips.get(0);
+    }
+
+    private static String byBusAlone(Trip bus, boolean arriveBy, boolean isJoining) {
+        if (bus == null) {
+            return arriveBy ? "By bus alone you can't make it." : "By bus alone there is no way.";
+        }
+        if (arriveBy) {
+            return "By bus alone you'd leave by " + at(bus.departure()) + ".";
+        }
+        return (isJoining ? "Leaving then by bus alone, you'd arrive at " : "By bus alone you'd arrive at ")
+                + at(bus.arrival()) + ".";
+    }
+
+    private String tooLate(long when, double[] from, double[] driverStart, double[] driverGoal, double[] to, int detour) {
+        LiftPlanner lifts = new LiftPlanner(timetable, plannerAt(now), from, driverStart, driverGoal, to, detour);
+        List<LiftPlanner.Lift> soonest = LiftPlanner.startsTogether(from, driverStart)
+                ? lifts.startingTogether(now, false, now)
+                : lifts.meeting(now, false, now);
+        return "You can't be there by " + dayAndHour(when) + "."
+                + (soonest.isEmpty() ? "" : " Leaving now, the soonest is " + at(soonest.get(0).arrive()) + ".");
+    }
+
+    private Json lift(LiftPlanner.Lift lift, Trip bus, boolean arriveBy, double[] from, double[] to, String name) {
         Json json = Json.object()
-                .put("trip", open.id)
+                .put("title", arriveBy ? "Leave by " + dayAndHour(lift.leaveAt) : "Arrive " + dayAndHour(lift.arrive()))
+                .put("price", Fares.labelWithRide(timetable, lift.before, lift.trip, Settings.discount))
+                .put("ride", "Ride " + Names.formatMinutes(lift.driveSeconds))
+                .put("isWorthIt", lift.driveSeconds >= LiftPlanner.SHORTEST_RIDE)
+                .put("carAt", dayAndHour(lift.carAt))
+                .put("driverLeaves", dayAndHour(lift.driverLeaves))
+                .put("isCarLater", lift.before != null && lift.carAt - lift.meetBy >= 60)
                 .put(
-                        "title",
-                        arriveBy
-                                ? "Leave by " + dayLabel(dropOff.leaveAt) + at(dropOff.leaveAt)
-                                : "Arrive " + dayLabel(dropOff.arrive()) + at(dropOff.arrive()))
-                .put("worthIt", dropOff.driveSeconds >= 180)
-                .put("stop", Show.stop(timetable, dropOff.stop))
-                .put(
-                        "drive",
-                        "About "
-                                + Names.formatMinutes(dropOff.driveSeconds)
-                                + " in the car, there around "
-                                + at(dropOff.arriveAtStop)
-                                + (arriveBy ? ", arrive " + at(dropOff.arrive()) : "")
-                                + (dropOff.detourSeconds >= 60
-                                        ? ", " + Names.formatMinutes(dropOff.detourSeconds) + " extra for the driver"
-                                        : ""))
-                .put("chips", TripViews.chips(timetable, dropOff.trip, open.ends))
-                .put("fare", TripViews.fare(timetable, dropOff.trip));
+                        "inTheCar",
+                        "About " + Names.formatMinutes(lift.driveSeconds) + " in the car, there around "
+                                + at(lift.arriveAtStop)
+                                + (lift.detourSeconds >= 60
+                                        ? ", " + Names.formatMinutes(lift.detourSeconds) + " extra for the driver"
+                                        : "")
+                                + (arriveBy ? ", arrive " + at(lift.arrive()) : ""));
         if (bus != null) {
-            long gain = arriveBy ? dropOff.leaveAt - bus.departure() : bus.arrival() - dropOff.arrive();
-            json.put("sooner", gain >= 60)
-                    .put(
-                            "gain",
-                            gain >= 60
-                                    ? Names.formatMinutes(gain) + (arriveBy ? " later" : " sooner") + " than by bus"
-                                    : gain > -60
-                                            ? "The same as by bus"
-                                            : Names.formatMinutes(-gain)
-                                                    + (arriveBy ? " earlier" : " later")
-                                                    + " than by bus");
+            long gain = arriveBy ? lift.leaveAt - bus.departure() : bus.arrival() - lift.arrive();
+            json.put("gain", compared(gain, arriveBy)).put("isSooner", gain >= 60).put("isLater", gain <= -60);
         }
-        boolean live = false;
-        for (Trip.Leg leg : dropOff.trip.rides()) {
-            live |= leg.live;
-        }
-        if (dropOff.trip.rideCount() > 0) {
-            Trip.Leg first = dropOff.trip.rides().get(0);
+        if (lift.before != null) {
+            double[] stop = placeOf(lift.meetAt);
             json.put(
-                    "first",
-                    Names.lineName(timetable, timetable.routeOf(first.line))
-                            + " at "
-                            + at(first.from)
-                            + " from "
-                            + Names.stopWithCode(timetable, first.fromStop));
+                    "before",
+                    partOf(lift.before, new double[] {from[0], from[1], stop[0], stop[1]}, Names.stopWithCode(timetable, lift.meetAt))
+                            .put("stop", Show.stop(timetable, lift.meetAt))
+                            .put("leaveAt", dayAndHour(lift.leaveAt))
+                            .put("meetBy", at(lift.meetBy)));
         }
-        return json.put("live", live);
+        if (lift.trip != null) {
+            double[] stop = placeOf(lift.stop);
+            json.put(
+                    "after",
+                    partOf(lift.trip, new double[] {stop[0], stop[1], to[0], to[1]}, name)
+                            .put("stop", Show.stop(timetable, lift.stop)));
+        }
+        return json;
+    }
+
+    private static String compared(long gain, boolean arriveBy) {
+        if (Math.abs(gain) < 60) {
+            return "The same as by bus";
+        }
+        String way = gain > 0 ? arriveBy ? " later" : " sooner" : arriveBy ? " earlier" : " later";
+        return Names.formatMinutes(Math.abs(gain)) + way + " than by bus";
+    }
+
+    private double[] placeOf(int stop) {
+        return new double[] {timetable.stopLat[stop] / 1e6, timetable.stopLon[stop] / 1e6};
+    }
+
+    /** The way to the car or on from it. */
+    private Json partOf(Trip trip, double[] ends, String name) {
+        Json json = Json.object()
+                .put("trip", TripViews.open(trip, ends, name).id)
+                .put("chips", TripViews.chips(timetable, trip, ends));
+        List<Trip.Leg> rides = trip.rides();
+        if (rides.isEmpty()) {
+            return json;
+        }
+        Trip.Leg first = rides.get(0);
+        boolean isLive = false;
+        for (Trip.Leg ride : rides) {
+            isLive |= ride.live;
+        }
+        return json.put("live", isLive)
+                .put(
+                        "first",
+                        Names.lineName(timetable, timetable.routeOf(first.line)) + " at " + at(first.from) + " from "
+                                + Names.stopWithCode(timetable, first.fromStop));
     }
 
     /** The last way home today, or null if the user is already there. */

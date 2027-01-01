@@ -126,6 +126,7 @@ button.block { width: calc(100% - 32px); }
 .chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 5px; }
 .chips .walk { color: var(--muted); font-weight: 500; font-size: .8em; white-space: nowrap; }
 .chips .walk svg { height: 1.2em; vertical-align: -.25em; fill: currentColor; }
+.chips .ride { padding: 3px 7px; background: var(--surface); font-weight: 500; font-size: .85em; white-space: nowrap; }
 .chips .then { color: var(--muted); }
 
 .where { margin: 10px 4px 0 16px; display: flex; }
