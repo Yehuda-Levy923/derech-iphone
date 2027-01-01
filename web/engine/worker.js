@@ -5,6 +5,7 @@ const ROUTER = 'https://routing.openstreetmap.de/routed-foot/';
 const DATA = new URL('../data/', import.meta.url);
 const OFFLINE = 'no connection';
 const REST = 90;
+const PAUSE = 1300;
 const PATIENCE = [4000, 6000, 10000];
 
 let engine;
@@ -14,7 +15,7 @@ let positionsRestUntil = 0;
 let snapshot = '';
 let problem = '';
 let delaysKeptAt = 0;
-const router = { turn: Promise.resolve(), nextAt: 0, restUntil: 0, failures: 0, answeredAt: 0, isOff: 0 };
+const router = { turn: Promise.resolve(), nextAt: 0, restUntil: 0, failures: 0, refusal: 0, answeredAt: 0, isOff: 0 };
 let measuring = 0;
 let measured = Promise.resolve();
 
@@ -151,11 +152,11 @@ function keepDelays() {
   store('delays', engine.keep('delays'));
 }
 
-/** The walking server allows one request a second, counted from when the last one really went out. */
+/** The walking server allows one request a second. The pause starts once the last one has been answered. */
 function routerTurn() {
   router.turn = router.turn.then(async () => {
     await wait(Math.max(0, router.nextAt - Date.now()));
-    router.nextAt = Date.now() + 1100;
+    router.nextAt = Date.now() + PAUSE;
   });
   return router.turn;
 }
@@ -173,6 +174,7 @@ async function askRouter(request) {
     try {
       response = await fetch(ROUTER + request, { signal: AbortSignal.timeout?.(patience) });
       body = response.ok ? await response.arrayBuffer() : null;
+      router.nextAt = Date.now() + PAUSE;
       break;
     } catch (error) {
       if (navigator.onLine && tried < PATIENCE.length - 1) {
@@ -180,11 +182,13 @@ async function askRouter(request) {
         if (Date.now() - sentAt < 2000) router.nextAt = Date.now() + 3000 * (tried + 1);
         continue;
       }
+      router.refusal = 0;
       restRouter(20);
       throw error;
     }
   }
   if (!response.ok && response.status !== 400) {
+    router.refusal = response.status;
     restRouter(Math.max(response.headers.get('retry-after') || 0, [403, 429].includes(response.status) ? 900 : 120));
     throw new Error(`the walking server answered ${response.status}`);
   }
@@ -280,7 +284,7 @@ const jobs = {
     await files.delete(new URL('doors', DATA));
     use('doors', '', new ArrayBuffer(0));
   },
-  walkServer: () => ({ answeredAt: router.answeredAt, isResting: Date.now() < router.restUntil }),
+  walkServer: () => ({ answeredAt: router.answeredAt, restUntil: router.restUntil, refusal: router.refusal }),
 };
 
 onmessage = async ({ data: { id, job, question, args } }) => {

@@ -74,9 +74,10 @@ let walkStatus = '';
 
 /** When the walking server last answered, as someone may wonder why walks are only a guess. */
 async function checkWalkServer() {
-  const { answeredAt, isResting } = await walkServer();
-  walkStatus = isResting ? ". It isn't answering now"
-    : answeredAt ? `. It last answered at ${new Date(answeredAt * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : '';
+  const { answeredAt, restUntil, refusal } = await walkServer();
+  const time = at => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (restUntil > Date.now()) walkStatus = refusal ? `. It's too busy (${refusal}), so Derech waits until ${time(restUntil)}` : ". It isn't answering now";
+  else walkStatus = answeredAt ? `. It last answered at ${time(answeredAt * 1000)}` : '';
 }
 
 const openMore = () => checkWalkServer().then(() => openPage('More settings', draw => {
