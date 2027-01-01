@@ -158,7 +158,12 @@ final class RoadViews {
     private String dayAndHour(long at) {
         int day = IsraelTime.dayOf(at);
         int today = IsraelTime.dayOf(now);
-        return (day == today ? "" : Names.formatDate(day, today).toLowerCase() + " ") + at(at);
+        return (day == today ? "" : Names.formatDate(day, today).replace("Tomorrow", "tomorrow") + " ") + at(at);
+    }
+
+    /** For example "at 21:37" or "tomorrow at 21:37". */
+    private String atTime(long at) {
+        return (IsraelTime.dayOf(at) == IsraelTime.dayOf(now) ? "at " : "") + dayAndTime(at);
     }
 
     private static String at(long time) {
@@ -264,7 +269,7 @@ final class RoadViews {
                             : "The bus alone is as good: "
                                     + (arriveBy
                                             ? "you'd leave by " + dayAndHour(asGood.departure())
-                                            : "leaving at " + dayAndHour(asGood.departure()) + " you'd arrive at "
+                                            : "leaving " + atTime(asGood.departure()) + " you'd arrive at "
                                                     + at(asGood.arrival()))
                                     + ".");
         }
@@ -276,7 +281,7 @@ final class RoadViews {
         }
         if (best == null) {
             return message(nowhereToMeet(isFlexible)
-                    + (alone == null ? "" : " By bus alone you'd arrive at " + dayAndHour(alone.arrival()) + "."));
+                    + (alone == null ? "" : " By bus alone you'd arrive " + atTime(alone.arrival()) + "."));
         }
         return Json.object()
                 .put("isJoining", isJoining)
@@ -363,15 +368,15 @@ final class RoadViews {
         return trips.isEmpty() || arriveBy && trips.get(0).departure() < now ? null : trips.get(0);
     }
 
-    private static String byBusAlone(Trip bus, boolean arriveBy, boolean isJoining) {
+    private String byBusAlone(Trip bus, boolean arriveBy, boolean isJoining) {
         if (bus == null) {
             return arriveBy ? "By bus alone you can't make it." : "By bus alone there is no way.";
         }
         if (arriveBy) {
-            return "By bus alone you'd leave by " + at(bus.departure()) + ".";
+            return "By bus alone you'd leave by " + dayAndHour(bus.departure()) + ".";
         }
-        return (isJoining ? "Leaving then by bus alone, you'd arrive at " : "By bus alone you'd arrive at ")
-                + at(bus.arrival()) + ".";
+        return (isJoining ? "Leaving then by bus alone, you'd arrive " : "By bus alone you'd arrive ")
+                + atTime(bus.arrival()) + ".";
     }
 
     private String tooLate(long when, double[] from, double[] driverStart, double[] driverGoal, double[] to, int detour) {
@@ -410,9 +415,13 @@ final class RoadViews {
                 .put("price", price.length() == 0 ? null : price)
                 .put("chips", TripViews.chips(timetable, whole, ends))
                 .put("isWorthIt", isWorthIt)
-                .put("leaveAt", dayAndHour(lift.leaveAt))
-                .put("carAt", dayAndHour(lift.carAt))
-                .put("driverLeaves", dayAndHour(lift.driverLeaves))
+                .put("leaveAt", atTime(lift.leaveAt))
+                .put(
+                        "carAt",
+                        IsraelTime.dayOf(lift.carAt) == IsraelTime.dayOf(lift.leaveAt) && lift.before != null
+                                ? at(lift.carAt)
+                                : dayAndHour(lift.carAt))
+                .put("driverLeaves", atTime(lift.driverLeaves))
                 .put("isCarLater", lift.carAt - lift.meetBy >= 60)
                 .put(
                         "inTheCar",
@@ -427,7 +436,10 @@ final class RoadViews {
             json.put("gain", compared(gain, arriveBy)).put("isSooner", gain >= 60).put("isLater", gain <= -60);
         }
         if (lift.before != null) {
-            Json before = partOf(lift.before).put("stop", Show.stop(timetable, lift.meetAt)).put("meetBy", at(lift.meetBy));
+            Json before = partOf(lift.before).put("stop", Show.stop(timetable, lift.meetAt));
+            boolean isSameDay = IsraelTime.dayOf(lift.meetBy) == IsraelTime.dayOf(lift.leaveAt);
+            before.put("meetBy", isSameDay ? at(lift.meetBy) : dayAndHour(lift.meetBy));
+            before.put("meetAt", isSameDay ? "at " + at(lift.meetBy) : dayAndTime(lift.meetBy));
             if (isAboard) {
                 putGettingOff(before, lift, whole.cars().get(0).car.isFlexible);
             }

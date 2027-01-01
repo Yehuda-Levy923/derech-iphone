@@ -275,15 +275,15 @@ export function openLift({ from, to, ends, when, arriveBy, isNewDriver, bus = nu
     const { before } = lift;
     if (answer.isMeeting) {
       return [
-        !bus && h('div', null, `Leave at ${lift.leaveAt}`, before && `, you're there at ${before.meetBy}`),
-        h('div.medium', null, `The driver sets off at ${lift.driverLeaves}`),
+        !bus && h('div', null, `Leave ${lift.leaveAt}`, before && `, you're there ${before.meetAt}`),
+        h('div.medium', null, `The driver sets off ${lift.driverLeaves}`),
         lift.isCarLater && h('div.small.muted', null, `The car is there around ${lift.carAt}`),
       ];
     }
     if (bus) return h('div.medium', null, `Be there by ${before.meetBy}, the car should pass around ${lift.carAt}`);
     if (!before) return h('div.small.muted', null, `The car should be there around ${lift.carAt}`);
     return [
-      h('div', null, `Leave at ${lift.leaveAt}, be there by ${before.meetBy}`),
+      h('div', null, `Leave ${lift.leaveAt}, be there by ${before.meetBy}`),
       h('div.small.muted', null, `The car should pass around ${lift.carAt}`),
     ];
   }
@@ -306,7 +306,8 @@ export function openLift({ from, to, ends, when, arriveBy, isNewDriver, bus = nu
     const [driverGoal, driverStart] = [await pointFor(driver.goal), isLater ? await pointFor(driver.start) : null];
     const start = bus ? bus.from : ends.slice(0, 2);
     const goal = ends.slice(2);
-    await Promise.all([inTime(measureWalks(bus ? [goal] : [start, goal])), freshPositions()]);
+    const places = bus ? [goal] : [start, goal];
+    await Promise.all([inTime(measureWalks(places)), freshPositions()]);
     if (mine !== turn) return;
     if (!driverGoal || isLater && !driverStart) {
       answer = { message: "Couldn't find where you are. Choose a place instead." };
@@ -318,6 +319,7 @@ export function openLift({ from, to, ends, when, arriveBy, isNewDriver, bus = nu
       detour: DETOUR_SECONDS[driver.detour], name: to.name, startName: from.here ? undefined : from.name,
     };
     // Real walks can bring up other places to meet, and those have walks of their own.
+    let hasWaited = false;
     for (let round = 0; round <= 3; round++) {
       const found = await ask('lift', wanted);
       await still();
@@ -330,7 +332,16 @@ export function openLift({ from, to, ends, when, arriveBy, isNewDriver, bus = nu
       if (mine !== turn) return;
       tremps = offers;
       draw();
-      if (round === 3 || !await freshWalks(found.walks) || mine !== turn) return;
+      if (round === 3 || !found.walks.length) return;
+      let isMeasured = await freshWalks(found.walks);
+      if (!isMeasured && !hasWaited) {
+        // After a failure the walking server is left alone for 20 seconds, and this page isn't refreshed.
+        hasWaited = true;
+        await new Promise(done => setTimeout(done, 25000));
+        if (mine !== turn || !view.element.isConnected) return;
+        isMeasured = [await measureWalks(places), await freshWalks(found.walks)].includes(true);
+      }
+      if (!isMeasured || mine !== turn) return;
     }
   }
 
