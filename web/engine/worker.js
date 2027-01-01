@@ -169,12 +169,17 @@ async function askRouter(request) {
   let response, body;
   for (const [tried, patience] of PATIENCE.entries()) {
     await routerTurn();
+    const sentAt = Date.now();
     try {
       response = await fetch(ROUTER + request, { signal: AbortSignal.timeout?.(patience) });
       body = response.ok ? await response.arrayBuffer() : null;
       break;
     } catch (error) {
-      if (navigator.onLine && tried < PATIENCE.length - 1) continue;
+      if (navigator.onLine && tried < PATIENCE.length - 1) {
+        // Turned away at once, perhaps for asking too soon: browsers hide the reason.
+        if (Date.now() - sentAt < 2000) router.nextAt = Date.now() + 3000 * (tried + 1);
+        continue;
+      }
       restRouter(20);
       throw error;
     }
@@ -200,7 +205,7 @@ async function walks(unknown) {
   let found = false;
   for (const { about, from, to } of unknown) {
     // The walks around a place matter more, as they decide which bus to take.
-    if (measuring) break;
+    while (measuring) await measured;
     try {
       const answer = await askRouter(`route/v1/foot/${pointsOf([from, to], 6)}?overview=full&geometries=polyline&steps=false&alternatives=false`);
       use('path', about, answer || new ArrayBuffer(0));
