@@ -290,10 +290,14 @@ async function search(fresh) {
     if (near || hasNewWalks) await show(false);
     await finish(used, current, show);
     if (!current()) return;
-    const hasLateWalks = !hasNewWalks && await measured;
-    if (current() && await freshWalks(found.walks) || hasLateWalks) {
-      await searchAgain(current, found, true);
+    let hasMoreWalks = !hasNewWalks && await measured;
+    // Real walks can bring up other routes, and those have walks of their own.
+    for (let round = 0; round < 3 && current(); round++) {
+      hasMoreWalks = await freshWalks(found.walks) || hasMoreWalks;
+      if (!current() || !hasMoreWalks) break;
+      found = await searchAgain(current, found, true);
       await finish(used, current, show);
+      hasMoreWalks = false;
     }
   } catch (error) {
     if (!current()) return;
