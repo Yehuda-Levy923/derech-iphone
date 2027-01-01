@@ -9,12 +9,17 @@ import java.util.List;
  * before and after. Driving times come from {@link Roads}.
  */
 final class LiftPlanner {
-    /** Shorter rides aren't worth it. */
+    /** How far along the driver's way a ride has to bring the user. */
     static final int SHORTEST_RIDE = 180;
+    /** Better still is a quarter of that way, up to this, if it costs the user little time. */
+    private static final int LONG_ENOUGH_RIDE = 600;
+
+    private static final int WORTH_A_LONGER_RIDE = 600;
     /** How long before the driver sets off it can make sense to leave. */
     private static final int EARLIEST_START = 4 * 3600;
-    /** How long after leaving the car can still be met if the driver has no time of their own. */
-    private static final int LATEST_MEETING = 8 * 3600;
+
+    /** How far to look for a place to meet, and further only if there is none. */
+    private static final int[] SEARCH_SECONDS = {4 * 3600, 12 * 3600, 36 * 3600};
 
     private static final int SAME_PLACE_METRES = 150;
     private static final int OTHER_PLACE_METRES = 1500;
@@ -46,13 +51,13 @@ final class LiftPlanner {
         Trip before;
 
         int meetAt = -1;
+        /** When to be there: some time before a car that won't wait, or else when the user arrives. */
         long meetBy;
+
+        long driverLeaves;
         long carAt;
         /** Where to get out, or -1 at the destination. */
         int stop = -1;
-
-        /** When the driver sets off. */
-        long driverLeaves;
 
         int driveSeconds;
         long arriveAtStop;
@@ -62,6 +67,11 @@ final class LiftPlanner {
         Trip trip;
 
         private long arrival;
+
+        /** Not if the driver would come a long way to take the user the last bit after a bus. */
+        boolean isWorthwhile() {
+            return driveSeconds >= LONG_ENOUGH_RIDE || before == null || before.rideCount() == 0;
+        }
 
         long arrive() {
             return trip == null ? arrival : trip.arrival();
@@ -211,314 +221,159 @@ final class LiftPlanner {
     }
 
     /**
-     * Up to three ways to join a driver who starts elsewhere, best first. The soonest arrival counts,
-     * then leaving late.
+     * Up to three ways to join a driver who starts elsewhere and sets off at a fixed time, best first.
+     * The soonest arrival counts, then leaving late.
      *
-     * @param leaves when the driver sets off
      * @param earliest from when on the user can leave
      */
     List<Lift> joining(long leaves, long earliest) {
-        List<Lift> found = new ArrayList<>();
         if (!prepare(driverStart)) {
-            return found;
+            return new ArrayList<>();
         }
-        Joining joining = new Joining(leaves, earliest);
-        int n = timetable.stopCount();
-        int driveOn = Roads.secondsAt(timetable, joining.ride, to);
-        int toEnd = Roads.secondsAt(timetable, toGoal, to);
-        long allTheWay =
-                driveOn + toEnd <= directDrive + detour ? leaves + driveOn + spareSeconds(driveOn) : Long.MAX_VALUE;
-        boolean[] excluded = new boolean[n];
-        for (int round = 0; round < 3 && found.size() < 3; round++) {
-            Trip trip = joining.onward(excluded);
-            if (trip != null && allTheWay - DOOR_TO_DOOR <= trip.arrival()) {
-                trip = null;
+        return new Joining(leaves, earliest, false).soonest(leaves + directDrive + detour);
+    }
+
+    /**
+     * Up to three ways to join a driver who sets off so as to be there when the user is.
+     *
+     * @param earliest from when on the user can leave
+     * @param now from when on the driver can
+     */
+    List<Lift> meeting(long earliest, long now) {
+        List<Lift> found = new ArrayList<>();
+        if (prepare(driverStart)) {
+            for (int i = 0; i < SEARCH_SECONDS.length && found.isEmpty(); i++) {
+                found = new Joining(now, earliest, true).soonestWithLongRide(earliest + SEARCH_SECONDS[i]);
             }
-            long arrival = trip == null ? allTheWay : trip.arrival();
-            if (arrival == Long.MAX_VALUE
-                    || !found.isEmpty() && arrival > found.get(0).arrive() + WORTH_SHOWING) {
-                break;
-            }
-            Lift lift = joining.pickUp(trip, null);
-            if (lift != null) {
-                found.add(lift);
-            }
-            if (lift != null && round == 0) {
-                boolean[] tooClose = new boolean[n];
-                exclude(
-                        tooClose,
-                        lift.meetAt < 0 ? Timetable.toX(from[1]) : timetable.stopX[lift.meetAt],
-                        lift.meetAt < 0 ? Timetable.toY(from[0]) : timetable.stopY[lift.meetAt]);
-                Lift elsewhere = joining.pickUp(trip, tooClose);
-                if (elsewhere != null && elsewhere.leaveAt >= lift.leaveAt - WORTH_SHOWING) {
-                    found.add(elsewhere);
-                }
-            }
-            if (trip == null) {
-                break;
-            }
-            exclude(excluded, timetable.stopX[trip.startStop], timetable.stopY[trip.startStop]);
         }
         return found;
     }
 
-    /** Times here are in seconds since the driver sets off. */
+    /** Like {@link #meeting}, but leaving as late as possible to arrive by a time. */
+    List<Lift> meetingToArriveBy(long by, long now) {
+        List<Lift> found = new ArrayList<>();
+        if (prepare(driverStart)) {
+            for (int i = 0; i < SEARCH_SECONDS.length && found.isEmpty(); i++) {
+                found = new Joining(now, now, true).latestWithLongRide(by, Math.max(now, by - SEARCH_SECONDS[i]));
+            }
+        }
+        return found;
+    }
+
+    /** How far along their way a ride should go to be worth the driver's trouble. */
+    int longRideSeconds() {
+        return Math.max(SHORTEST_RIDE, Math.min(LONG_ENOUGH_RIDE, directDrive / 4));
+    }
+
+    /** Times without a date are in seconds since {@code start}. */
     private final class Joining {
-        private final long leaves;
+        private final long start;
+        private final long driverFrom;
         private final long earliest;
-        // Whether the user can be at each stop in time.
-        private final boolean[] canMeet;
-        private final int atDoor;
-        /** When the car can be at each stop with the user in it. */
-        final int[] ride;
+        /** Whether the driver sets off when it suits the user, rather than at a fixed time. */
+        private final boolean isFlexible;
 
-        Joining(long leaves, long earliest) {
-            this.leaves = leaves;
-            this.earliest = earliest;
-            int n = timetable.stopCount();
-            canMeet = new boolean[n];
-            int[] joinedAt = new int[n + 1];
-            Arrays.fill(joinedAt, Roads.UNREACHABLE);
-            long[] arrivals = planner.arrivals(from[0], from[1], earliest, leaves + directDrive + detour);
-            for (int i = 0; i < n; i++) {
-                canMeet[i] = timetable.isServed(i)
-                        && fromStart[i] + toGoal[i] <= directDrive + detour
-                        && arrivals[i] <= meetBy(fromStart[i]);
-                joinedAt[i] = canMeet[i] ? fromStart[i] : Roads.UNREACHABLE;
-            }
-            int door = Roads.secondsAt(timetable, fromStart, from);
-            atDoor =
-                    leaves + door >= earliest && door + Roads.secondsAt(timetable, toGoal, from) <= directDrive + detour
-                            ? door
-                            : Roads.UNREACHABLE;
-            joinedAt[n] = atDoor;
-            ride = Roads.rides(timetable, joinedAt, from, SHORTEST_RIDE);
-        }
-
-        private long meetBy(int drive) {
-            return leaves + drive - spareSeconds(drive);
-        }
-
-        /** The best way on from anywhere the car can bring the user, or null. */
-        Trip onward(boolean[] excluded) {
-            IntList candidates = new IntList(1024);
-            for (int i = 0; i < excluded.length; i++) {
-                if (!excluded[i] && timetable.isServed(i) && ride[i] + toGoal[i] <= directDrive + detour) {
-                    candidates.add(i);
-                }
-            }
-            if (candidates.size == 0) {
-                return null;
-            }
-            int[] stops = candidates.trim();
-            long[] times = new long[stops.length];
-            for (int i = 0; i < times.length; i++) {
-                int drive = ride[stops[i]];
-                times[i] = leaves + drive + spareSeconds(drive);
-            }
-            return planner.onward(stops, times, to[0], to[1], 0);
-        }
-
-        /**
-         * Chooses where to get in.
-         *
-         * @param trip the way on after the ride, or null if it goes all the way
-         * @param excluded stops not to get in at, which also rules out the start, or null
-         */
-        Lift pickUp(Trip trip, boolean[] excluded) {
-            int stop = trip == null ? -1 : trip.startStop;
-            int[] toStop = trip == null ? Roads.drives(timetable, to, true) : Roads.drivesTo(timetable, stop);
-            int toEnd = trip == null ? Roads.secondsAt(timetable, toGoal, to) : toGoal[stop];
-            int soonest = trip == null ? Roads.secondsAt(timetable, ride, to) : ride[stop];
-            int latest = soonest + SLACK;
-            List<Trip.Leg> rides = trip == null ? new ArrayList<>() : trip.rides();
-            if (!rides.isEmpty()) {
-                // There may be time to spare before the bus.
-                Trip.Leg first = trip.legs.get(0);
-                long ready = rides.get(0).from - (first.walk ? first.seconds() : 0) - leaves;
-                latest = (int) Math.max(soonest, ready - spareSeconds(ready));
-            }
-            int byEnd = Math.min(latest, directDrive + detour - toEnd);
-            boolean[] isPossible = new boolean[canMeet.length];
-            IntList stops = new IntList(1024);
-            for (int i = 0; i < canMeet.length; i++) {
-                isPossible[i] = canMeet[i]
-                        && (excluded == null || !excluded[i])
-                        && toStop[i] >= SHORTEST_RIDE
-                        && fromStart[i] + toStop[i] <= byEnd;
-                if (isPossible[i]) {
-                    stops.add(i);
-                }
-            }
-            int shortest = directDrive - toEnd;
-            Trip before = stops.size == 0 ? null : wayTo(stops.trim(), toStop, shortest);
-            if (before != null && before.rideCount() > 0) {
-                meetOnTheWay(before, isPossible, toStop, shortest);
-            }
-            int fromDoor = Roads.secondsAt(timetable, toStop, from);
-            boolean isDoorPossible = excluded == null
-                    && atDoor < Roads.UNREACHABLE
-                    && fromDoor >= SHORTEST_RIDE
-                    && atDoor + fromDoor <= byEnd;
-            if (before == null && !isDoorPossible) {
-                return null;
-            }
-            Lift lift = new Lift();
-            int joined = atDoor;
-            int drive = fromDoor;
-            if (before != null) {
-                int meetAt = before.legs.get(before.legs.size() - 1).toStop;
-                long doorLeaves = leaves + atDoor - costOf(atDoor + fromDoor - shortest);
-                if (!isDoorPossible
-                        || before.departure() - Planner.SMALL_CHANGE_COST * before.rideCount() > doorLeaves) {
-                    lift.before = before;
-                    lift.meetAt = meetAt;
-                    joined = fromStart[meetAt];
-                    drive = toStop[meetAt];
-                }
-            }
-            lift.driverLeaves = leaves;
-            lift.carAt = leaves + joined;
-            lift.meetBy = lift.before == null ? lift.carAt : meetBy(joined);
-            lift.leaveAt = lift.before == null ? lift.carAt : lift.before.departure();
-            lift.stop = stop;
-            lift.driveSeconds = drive;
-            lift.arriveAtStop = lift.carAt + drive;
-            lift.detourSeconds = Math.max(0, joined + drive + toEnd - directDrive);
-            lift.trip = trip;
-            lift.arrival = lift.arriveAtStop + spareSeconds(joined + drive);
-            return lift;
-        }
-
-        /** The way to the stop that lets the user leave last. */
-        private Trip wayTo(int[] stops, int[] toStop, int shortest) {
-            long[] goals = new long[stops.length];
-            long[] times = new long[stops.length];
-            for (int i = 0; i < stops.length; i++) {
-                int drive = fromStart[stops[i]];
-                times[i] = meetBy(drive);
-                goals[i] = times[i] - costOf(drive + toStop[stops[i]] - shortest);
-            }
-            return latestWay(stops, goals, times, earliest);
-        }
-
-        /**
-         * After the last bus there may be time to walk to where the car passes anyway, such as the other
-         * side of the road.
-         */
-        private void meetOnTheWay(Trip before, boolean[] isPossible, int[] toStop, int shortest) {
-            long[] latest = new long[isPossible.length];
-            int[] extra = new int[isPossible.length];
-            for (int i = 0; i < latest.length; i++) {
-                latest[i] = isPossible[i] ? meetBy(fromStart[i]) : Long.MIN_VALUE;
-                extra[i] = isPossible[i] ? fromStart[i] + toStop[i] - shortest : 0;
-            }
-            walkToTheWay(before, latest, extra);
-        }
-    }
-
-    /** What a detour counts for, in seconds. */
-    private static int costOf(int extra) {
-        return extra + CROSSING_WEIGHT * Math.min(extra, CROSSING_SECONDS);
-    }
-
-    private Trip latestWay(int[] stops, long[] goals, long[] times, long earliest) {
-        Trip way = planner.latestTo(stops, goals, times, from[0], from[1], earliest);
-        return way != null ? way : planner.latestTo(stops, times, times, from[0], from[1], earliest);
-    }
-
-    /**
-     * Ends the way to the car at another stop near the last bus if that is better for the driver.
-     *
-     * @param latest when to be at each stop at the latest
-     * @param extra the driver's detour to meet at each stop
-     */
-    private void walkToTheWay(Trip before, long[] latest, int[] extra) {
-        Trip.Leg last = before.legs.get(before.legs.size() - 1);
-        IntList walks = planner.walksFrom(last.fromStop);
-        int best = Integer.MAX_VALUE;
-        int chosen = -1;
-        for (int i = 0; i < walks.size; i += 2) {
-            int stop = walks.items[i];
-            int walk = walks.items[i + 1];
-            int cost = walk + costOf(extra[stop]);
-            if (last.from + walk <= latest[stop] && cost < best) {
-                best = cost;
-                chosen = i;
-            }
-        }
-        if (chosen >= 0) {
-            planner.endAt(before, walks.items[chosen], walks.items[chosen + 1]);
-        }
-    }
-
-    /**
-     * Up to three ways to join a driver who sets off so that they arrive when the user does, best first.
-     *
-     * @param when when the user can leave, or has to arrive
-     */
-    List<Lift> meeting(long when, boolean arriveBy, long now) {
-        if (!prepare(driverStart)) {
-            return new ArrayList<>();
-        }
-        Meeting meeting = new Meeting(now);
-        return arriveBy ? meeting.arrivingBy(when) : meeting.leavingAt(when);
-    }
-
-    /**
-     * For a driver who comes when the user does. In the arrays here, what follows the last stop is for the
-     * user's start, or for the destination where it's about getting out.
-     */
-    private final class Meeting {
-        private final long now;
         private final int n = timetable.stopCount();
-        private final int most = directDrive + detour;
-        private final int[] toPickUp;
-        private final int[] fromDropOff;
-        private final int[] toDestination;
-        private final int spareAtGoal;
+        private final int longestWay = directDrive + detour;
+        private final int[] toDestination = Roads.drives(timetable, to, true);
+        private final int startToDestination = Roads.secondsAt(timetable, fromStart, to);
+        private final int spareToDestination = spareSeconds(startToDestination);
+        private final int destinationToEnd = Roads.secondsAt(timetable, toGoal, to);
+        private int shortestRide = SHORTEST_RIDE;
+        private final int startToDoor = Roads.secondsAt(timetable, fromStart, from);
+        private final boolean isDoorOnTheWay = startToDoor + Roads.secondsAt(timetable, toGoal, from) <= longestWay;
+        // When the user can get in at each stop, and last at the start of their trip.
+        private final int[] joinedAt = new int[n + 1];
+        // How far the driver has come by then.
+        private final int[] wayThere = Arrays.copyOf(fromStart, n + 1);
 
-        Meeting(long now) {
-            this.now = now;
-            toPickUp = withPoint(fromStart, from);
-            fromDropOff = withPoint(toGoal, to);
-            toDestination = withPoint(Roads.drives(timetable, to, true), from);
-            spareAtGoal = spareSeconds(Roads.secondsAt(timetable, fromStart, to));
+        Joining(long driverFrom, long earliest, boolean isFlexible) {
+            start = Math.min(driverFrom, earliest);
+            this.driverFrom = driverFrom;
+            this.earliest = earliest;
+            this.isFlexible = isFlexible;
+            wayThere[n] = startToDoor;
         }
 
-        private int[] withPoint(int[] drives, double[] point) {
-            int[] longer = Arrays.copyOf(drives, n + 1);
-            longer[n] = Roads.secondsAt(timetable, drives, point);
-            return longer;
+        /** When the car can be somewhere at the earliest, or when it is there if the time is fixed. */
+        private long carAt(int drive) {
+            return driverFrom + drive;
         }
 
-        List<Lift> leavingAt(long leave) {
-            List<Lift> found = new ArrayList<>();
-            long[] carAt = new long[n + 1];
-            long[] arrivals = planner.arrivals(from[0], from[1], leave, leave + LATEST_MEETING);
-            for (int i = 0; i <= n; i++) {
-                boolean isPossible = i == n || timetable.isServed(i) && arrivals[i] < Long.MAX_VALUE;
-                carAt[i] = isPossible && toPickUp[i] < Roads.UNREACHABLE
-                        ? Math.max(i == n ? leave : arrivals[i], now + toPickUp[i])
-                        : Long.MAX_VALUE;
+        List<Lift> soonest(long until) {
+            return soonest(planner.arrivals(from[0], from[1], earliest, until));
+        }
+
+        List<Lift> soonestWithLongRide(long until) {
+            long[] there = planner.arrivals(from[0], from[1], earliest, until);
+            List<Lift> found = soonest(there);
+            shortestRide = longRideSeconds();
+            if (found.isEmpty() || found.get(0).driveSeconds >= shortestRide) {
+                return found;
             }
-            int[] ride = ridesFrom(carAt);
+            List<Lift> longer = soonest(there);
+            return longer.isEmpty() || longer.get(0).arrive() > found.get(0).arrive() + WORTH_A_LONGER_RIDE
+                    ? found
+                    : longer;
+        }
+
+        List<Lift> latestWithLongRide(long by, long floor) {
+            long[] latest = planner.latestTimes(to[0], to[1], by, floor);
+            List<Lift> found = latest(by, latest);
+            shortestRide = longRideSeconds();
+            if (found.isEmpty() || found.get(0).driveSeconds >= shortestRide) {
+                return found;
+            }
+            List<Lift> longer = latest(by, latest);
+            return longer.isEmpty() || longer.get(0).leaveAt < found.get(0).leaveAt - WORTH_A_LONGER_RIDE
+                    ? found
+                    : longer;
+        }
+
+        /** The soonest arrivals, if the user can be at each stop at a time. */
+        private List<Lift> soonest(long[] there) {
+            List<Lift> found = new ArrayList<>();
+            Arrays.fill(joinedAt, Roads.UNREACHABLE);
+            for (int i = 0; i < n; i++) {
+                if (timetable.isServed(i) && there[i] < Long.MAX_VALUE && fromStart[i] + toGoal[i] <= longestWay) {
+                    long car = carAt(fromStart[i]);
+                    if (isFlexible) {
+                        joinedAt[i] = (int) (Math.max(there[i], car) - start);
+                    } else if (there[i] <= car - spareSeconds(fromStart[i])) {
+                        joinedAt[i] = (int) (car - start);
+                    }
+                }
+            }
+            if (isDoorOnTheWay && (isFlexible || carAt(startToDoor) >= earliest)) {
+                joinedAt[n] = (int) (Math.max(earliest, carAt(startToDoor)) - start);
+            }
+            int[] ride =
+                    Roads.rides(timetable, joinedAt, wayThere, from, false, toGoal, longestWay, wayThere, shortestRide);
+            int atDestination = soonestAtDestination();
             boolean[] excluded = new boolean[n];
             for (int round = 0; round < 3 && found.size() < 3; round++) {
-                Trip trip = wayOn(ride, excluded);
-                long arrival = trip == null ? arrivalByCar(ride) : trip.arrival();
-                if (arrival == Long.MAX_VALUE
-                        || !found.isEmpty() && arrival > found.get(0).arrive() + WORTH_SHOWING) {
+                Trip trip = onward(ride, excluded);
+                if (trip != null
+                        && atDestination < Roads.UNREACHABLE
+                        && start + atDestination + spareToDestination - DOOR_TO_DOOR <= trip.arrival()) {
+                    trip = null;
+                }
+                if (trip == null && atDestination == Roads.UNREACHABLE) {
                     break;
                 }
-                Lift lift = pickUp(trip, ride, carAt, leave, null);
+                long arrival = trip == null ? start + atDestination + spareToDestination : trip.arrival();
+                if (!found.isEmpty() && arrival > found.get(0).arrive() + WORTH_SHOWING) {
+                    break;
+                }
+                int soonest = trip == null ? atDestination : ride[trip.startStop];
+                Lift lift = pickUp(trip, soonest, null);
                 if (lift != null) {
                     found.add(lift);
                 }
                 if (lift != null && round == 0) {
                     boolean[] tooClose = new boolean[n];
-                    excludeAround(tooClose, lift.meetAt);
-                    Lift elsewhere = pickUp(trip, ride, carAt, leave, tooClose);
+                    excludeAround(tooClose, lift);
+                    Lift elsewhere = pickUp(trip, soonest, tooClose);
                     if (elsewhere != null && elsewhere.leaveAt >= lift.leaveAt - WORTH_SHOWING) {
                         found.add(elsewhere);
                     }
@@ -528,80 +383,54 @@ final class LiftPlanner {
                 }
                 exclude(excluded, timetable.stopX[trip.startStop], timetable.stopY[trip.startStop]);
             }
+            putLatestFirst(found);
             return found;
         }
 
-        List<Lift> arrivingBy(long by) {
-            List<Lift> found = new ArrayList<>();
-            long earliest = Math.max(now, by - LATEST_MEETING);
-            long[] latest = planner.latestAtStops(to[0], to[1], by, earliest);
-            // Time runs backwards here, from when the user has to arrive.
-            int[] gotOutAt = new int[n + 1];
-            for (int i = 0; i < n; i++) {
-                gotOutAt[i] = latest[i] == Long.MIN_VALUE || !timetable.isServed(i) || fromStart[i] >= Roads.UNREACHABLE
-                        ? Roads.UNREACHABLE
-                        : (int) (by - latest[i]) + spareSeconds(fromStart[i]);
-            }
-            gotOutAt[n] = spareAtGoal;
-            Roads.SharedRides rides = new Roads.SharedRides(
-                    timetable, gotOutAt, fromDropOff, to, toPickUp, from, withPoint(Roads.drives(timetable, from, false), to), most, SHORTEST_RIDE, true);
-            long[] carBy = new long[n + 1];
-            int[] extra = new int[n + 1];
-            for (int i = 0; i <= n; i++) {
-                carBy[i] = by - rides.seconds[i];
-                extra[i] = Math.max(0, rides.driven[i] + toPickUp[i] - directDrive);
-                if (rides.seconds[i] >= Roads.UNREACHABLE || carBy[i] < now + toPickUp[i]) {
-                    carBy[i] = Long.MIN_VALUE;
+        /** Among those that arrive about as soon as the first, the one that leaves latest comes first. */
+        private void putLatestFirst(List<Lift> found) {
+            Lift best = found.isEmpty() ? null : found.get(0);
+            for (Lift lift : found) {
+                if (lift.arrive() <= found.get(0).arrive() + DOOR_TO_DOOR && leaveFor(lift) > leaveFor(best)) {
+                    best = lift;
                 }
             }
-            for (int round = 0; round < 3; round++) {
-                Lift lift = wayToCar(carBy, extra, earliest);
-                if (lift == null || !found.isEmpty() && lift.leaveAt < found.get(0).leaveAt - WORTH_SHOWING) {
-                    break;
-                }
-                long[] carAt = new long[n + 1];
-                Arrays.fill(carAt, Long.MAX_VALUE);
-                carAt[lift.meetAt < 0 ? n : lift.meetAt] = lift.carAt;
-                int[] ride = ridesFrom(carAt);
-                getOut(lift, wayOn(ride, new boolean[n]), ride);
-                if (lift.arrive() == Long.MAX_VALUE) {
-                    break;
-                }
-                found.add(lift);
-                boolean[] tooClose = new boolean[n];
-                excludeAround(tooClose, lift.meetAt);
-                for (int i = 0; i < n; i++) {
-                    carBy[i] = tooClose[i] ? Long.MIN_VALUE : carBy[i];
-                }
-                carBy[n] = Long.MIN_VALUE;
+            if (best != null) {
+                found.remove(best);
+                found.add(0, best);
             }
-            return found;
         }
 
-        private void excludeAround(boolean[] excluded, int stop) {
+        private long leaveFor(Lift lift) {
+            return lift.leaveAt - (lift.before == null ? 0 : Planner.SMALL_CHANGE_COST * lift.before.rideCount());
+        }
+
+        private void excludeAround(boolean[] excluded, Lift lift) {
             exclude(
                     excluded,
-                    stop < 0 ? Timetable.toX(from[1]) : timetable.stopX[stop],
-                    stop < 0 ? Timetable.toY(from[0]) : timetable.stopY[stop]);
+                    lift.meetAt < 0 ? Timetable.toX(from[1]) : timetable.stopX[lift.meetAt],
+                    lift.meetAt < 0 ? Timetable.toY(from[0]) : timetable.stopY[lift.meetAt]);
         }
 
-        /** When the user can be at each stop by car at the soonest, in seconds from now. */
-        private int[] ridesFrom(long[] carAt) {
-            int[] joinedAt = new int[n + 1];
-            for (int i = 0; i <= n; i++) {
-                joinedAt[i] = carAt[i] == Long.MAX_VALUE ? Roads.UNREACHABLE : (int) (carAt[i] - now);
+        /** When the car can first be at the destination with the user in it. */
+        private int soonestAtDestination() {
+            int best = Roads.UNREACHABLE;
+            for (int i = 0; i < n; i++) {
+                if (startToDestination - fromStart[i] >= shortestRide
+                        && fromStart[i] + toDestination[i] + destinationToEnd <= longestWay) {
+                    best = Math.min(best, joinedAt[i] + toDestination[i]);
+                }
             }
-            return new Roads.SharedRides(
-                            timetable, joinedAt, toPickUp, from, fromDropOff, to, toDestination, most, SHORTEST_RIDE, false)
-                    .seconds;
+            int fromDoor = Roads.secondsAt(timetable, toDestination, from);
+            if (startToDestination - startToDoor >= shortestRide
+                    && startToDoor + fromDoor + destinationToEnd <= longestWay) {
+                best = Math.min(best, joinedAt[n] + fromDoor);
+            }
+            return best;
         }
 
-        private long arrivalByCar(int[] ride) {
-            return ride[n] < Roads.UNREACHABLE ? now + ride[n] + spareAtGoal : Long.MAX_VALUE;
-        }
-
-        /** The best way on from anywhere the car can bring the user, or null if staying in it is as good. */
-        private Trip wayOn(int[] ride, boolean[] excluded) {
+        /** The best way on from anywhere the car can bring the user, or null. */
+        private Trip onward(int[] ride, boolean[] excluded) {
             IntList candidates = new IntList(1024);
             for (int i = 0; i < n; i++) {
                 if (!excluded[i] && timetable.isServed(i) && ride[i] < Roads.UNREACHABLE) {
@@ -614,97 +443,229 @@ final class LiftPlanner {
             int[] stops = candidates.trim();
             long[] times = new long[stops.length];
             for (int i = 0; i < times.length; i++) {
-                times[i] = now + ride[stops[i]] + spareSeconds(fromStart[stops[i]]);
+                times[i] = start + ride[stops[i]] + spareSeconds(fromStart[stops[i]]);
             }
-            Trip trip = planner.onward(stops, times, to[0], to[1], 0);
-            return trip == null || arrivalByCar(ride) - DOOR_TO_DOOR <= trip.arrival() ? null : trip;
-        }
-
-        /** Chooses where to get in for a way on, or for going all the way if that is null. */
-        private Lift pickUp(Trip trip, int[] ride, long[] carAt, long leave, boolean[] excluded) {
-            int dropOff = trip == null ? n : trip.startStop;
-            int[] drive = trip == null ? toDestination : withPoint(Roads.drivesTo(timetable, dropOff), from);
-            long by = now + ride[dropOff] + SLACK;
-            if (trip != null && trip.rideCount() > 0) {
-                // There may be time to spare before the bus.
-                Trip.Leg first = trip.legs.get(0);
-                long ready = trip.rides().get(0).from - (first.walk ? first.seconds() : 0);
-                by = Math.max(now + ride[dropOff], ready - spareSeconds(fromStart[dropOff]));
-            }
-            long[] carBy = new long[n + 1];
-            int[] extra = new int[n + 1];
-            for (int i = 0; i <= n; i++) {
-                int way = toPickUp[i] + drive[i] + fromDropOff[dropOff];
-                boolean isPossible = carAt[i] <= by - drive[i]
-                        && drive[i] >= SHORTEST_RIDE
-                        && way <= most
-                        && (excluded == null || i < n && !excluded[i]);
-                carBy[i] = isPossible ? by - drive[i] : Long.MIN_VALUE;
-                extra[i] = isPossible ? Math.max(0, way - directDrive) : 0;
-            }
-            Lift lift = wayToCar(carBy, extra, leave);
-            if (lift != null) {
-                getOut(lift, trip, ride);
-            }
-            return lift;
+            return planner.onward(stops, times, to[0], to[1], 0);
         }
 
         /**
-         * The way to the car that lets the user leave last, or null.
+         * Chooses where to get in.
          *
-         * @param carBy when the car has to be at each stop at the latest
-         * @param extra the driver's detour to meet there
+         * @param trip the way on after the ride, or null if it goes all the way
+         * @param soonest when the car can first be where the user gets out
+         * @param excluded stops not to get in at, which also rules out the start, or null
          */
-        private Lift wayToCar(long[] carBy, int[] extra, long earliest) {
-            IntList possible = new IntList(1024);
+        private Lift pickUp(Trip trip, int soonest, boolean[] excluded) {
+            int stop = trip == null ? -1 : trip.startStop;
+            int[] toStop = trip == null ? toDestination : Roads.drivesTo(timetable, stop);
+            int toEnd = trip == null ? destinationToEnd : toGoal[stop];
+            int startToStop = trip == null ? startToDestination : fromStart[stop];
+            int fromDoor = Roads.secondsAt(timetable, toStop, from);
+            boolean hasBus = trip != null && trip.rideCount() > 0;
+            int latest = soonest + SLACK;
+            if (hasBus) {
+                // There may be time to spare before the bus.
+                Trip.Leg first = trip.legs.get(0);
+                long ready = trip.rides().get(0).from - (first.walk ? first.seconds() : 0);
+                latest = (int) Math.max(soonest, ready - spareSeconds(fromStart[stop]) - start);
+            }
+            Meeting meeting = new Meeting();
             for (int i = 0; i < n; i++) {
-                if (carBy[i] > Long.MIN_VALUE) {
-                    possible.add(i);
+                int extra = fromStart[i] + toStop[i] + toEnd - directDrive;
+                if (startToStop - fromStart[i] >= shortestRide
+                        && extra <= detour
+                        && joinedAt[i] + toStop[i] <= latest
+                        && (excluded == null || !excluded[i])) {
+                    meeting.add(
+                            i,
+                            isFlexible ? start + latest - toStop[i] : carAt(fromStart[i]) - spareSeconds(fromStart[i]),
+                            extra);
                 }
             }
-            int[] stops = possible.trim();
-            long[] goals = new long[stops.length];
-            long[] times = new long[stops.length];
-            for (int i = 0; i < stops.length; i++) {
-                times[i] = carBy[stops[i]];
-                goals[i] = times[i] - costOf(extra[stops[i]]);
+            int doorExtra = startToDoor + fromDoor + toEnd - directDrive;
+            if (excluded == null
+                    && startToStop - startToDoor >= shortestRide
+                    && doorExtra <= detour
+                    && joinedAt[n] + fromDoor <= latest) {
+                meeting.addDoor(start + (isFlexible ? (hasBus ? latest : soonest) - fromDoor : joinedAt[n]), doorExtra);
             }
-            Trip before = stops.length == 0 ? null : latestWay(stops, goals, times, earliest);
-            Lift lift = new Lift();
-            int meetAt = n;
-            if (before != null) {
-                if (before.rideCount() > 0) {
-                    walkToTheWay(before, carBy, extra);
-                }
-                if (carBy[n] == Long.MIN_VALUE
-                        || before.departure() - Planner.SMALL_CHANGE_COST * before.rideCount()
-                                > carBy[n] - costOf(extra[n])) {
-                    meetAt = before.legs.get(before.legs.size() - 1).toStop;
-                    lift.before = before;
-                    lift.meetAt = meetAt;
-                }
+            Lift lift = meeting.best();
+            if (lift != null) {
+                getOut(lift, trip, lift.before == null ? fromDoor : toStop[lift.meetAt], toEnd);
             }
-            if (lift.before == null && carBy[n] == Long.MIN_VALUE) {
-                return null;
-            }
-            lift.meetBy = lift.before == null ? carBy[n] : before.arrival();
-            lift.carAt = Math.max(lift.meetBy, now + toPickUp[meetAt]);
-            lift.driverLeaves = lift.carAt - toPickUp[meetAt];
-            lift.leaveAt = lift.before == null ? lift.carAt : before.departure();
             return lift;
         }
 
-        /** Adds where to get out. */
-        private void getOut(Lift lift, Trip trip, int[] ride) {
-            int dropOff = trip == null ? n : trip.startStop;
-            int[] drive = trip == null ? toDestination : withPoint(Roads.drivesTo(timetable, dropOff), from);
+        private void getOut(Lift lift, Trip trip, int drive, int toEnd) {
+            int way = lift.meetAt < 0 ? startToDoor : fromStart[lift.meetAt];
+            lift.stop = trip == null ? -1 : trip.startStop;
             lift.trip = trip;
-            lift.stop = trip == null ? -1 : dropOff;
-            lift.driveSeconds = drive[lift.meetAt < 0 ? n : lift.meetAt];
-            lift.arriveAtStop = lift.carAt + lift.driveSeconds;
-            lift.detourSeconds = (int) Math.max(
-                    0, lift.arriveAtStop - lift.driverLeaves + fromDropOff[dropOff] - directDrive);
-            lift.arrival = ride[dropOff] < Roads.UNREACHABLE ? lift.arriveAtStop + spareAtGoal : Long.MAX_VALUE;
+            lift.driveSeconds = drive;
+            lift.arriveAtStop = lift.carAt + drive;
+            lift.detourSeconds = Math.max(0, way + drive + toEnd - directDrive);
+            lift.arrival = lift.arriveAtStop + spareToDestination;
+        }
+
+        /** The latest departures that arrive by a time, if the user has to be at each stop at a time. */
+        private List<Lift> latest(long by, long[] latest) {
+            List<Lift> found = new ArrayList<>();
+            // Follow the car backwards, in seconds before the arrival.
+            int[] leftAt = new int[n + 1];
+            int[] wayOn = Arrays.copyOf(toGoal, n + 1);
+            Arrays.fill(leftAt, Roads.UNREACHABLE);
+            for (int i = 0; i < n; i++) {
+                if (timetable.isServed(i) && latest[i] > 0) {
+                    leftAt[i] = (int) (by - latest[i]) + spareSeconds(fromStart[i]);
+                }
+            }
+            int[] back = new int[n + 1];
+            for (int i = 0; i < n; i++) {
+                back[i] = -fromStart[i];
+            }
+            back[n] = -startToDestination;
+            leftAt[n] = spareToDestination;
+            wayOn[n] = destinationToEnd;
+            int[] ride = Roads.rides(timetable, leftAt, wayOn, to, true, fromStart, longestWay, back, shortestRide);
+            int fromDoor = Roads.secondsAt(timetable, ride, from);
+            boolean[] excluded = new boolean[n];
+            for (int round = 0; round < 3; round++) {
+                Meeting meeting = new Meeting();
+                for (int i = 0; i < n; i++) {
+                    if (!excluded[i]
+                            && timetable.isServed(i)
+                            && ride[i] < Roads.UNREACHABLE
+                            && by - ride[i] >= carAt(fromStart[i])) {
+                        meeting.add(i, by - ride[i], Math.max(0, fromStart[i] + toGoal[i] - directDrive));
+                    }
+                }
+                if (round == 0 && isDoorOnTheWay && by - fromDoor >= Math.max(earliest, carAt(startToDoor))) {
+                    meeting.addDoor(
+                            by - fromDoor,
+                            Math.max(0, startToDoor + Roads.secondsAt(timetable, toGoal, from) - directDrive));
+                }
+                Lift lift = meeting.best();
+                if (lift == null || !found.isEmpty() && lift.leaveAt < found.get(0).leaveAt - WORTH_SHOWING) {
+                    break;
+                }
+                if (getOutInTime(lift, by)) {
+                    found.add(lift);
+                }
+                excludeAround(excluded, lift);
+            }
+            return found;
+        }
+
+        /** Completes a trip whose meeting place is known. */
+        private boolean getOutInTime(Lift lift, long by) {
+            Arrays.fill(joinedAt, Roads.UNREACHABLE);
+            joinedAt[lift.meetAt < 0 ? n : lift.meetAt] = (int) (lift.carAt - start);
+            int[] ride =
+                    Roads.rides(timetable, joinedAt, wayThere, from, false, toGoal, longestWay, wayThere, shortestRide);
+            int atDestination = soonestAtDestination();
+            long allTheWay =
+                    atDestination == Roads.UNREACHABLE ? Long.MAX_VALUE : start + atDestination + spareToDestination;
+            Trip trip = onward(ride, new boolean[n]);
+            if (allTheWay <= by && (trip == null || allTheWay - DOOR_TO_DOOR <= trip.arrival())) {
+                trip = null;
+            } else if (trip == null || trip.arrival() > by) {
+                return false;
+            }
+            int joined = (int) (lift.carAt - start);
+            getOut(
+                    lift,
+                    trip,
+                    (trip == null ? atDestination : ride[trip.startStop]) - joined,
+                    trip == null ? destinationToEnd : toGoal[trip.startStop]);
+            return true;
+        }
+
+        /** Chooses between places to get in, each with the time to be there at the latest. */
+        private final class Meeting {
+            private final boolean[] isPossible = new boolean[n];
+            private final long[] latest = new long[n];
+            private final int[] cost = new int[n];
+            private final IntList stops = new IntList(1024);
+            private long atDoor;
+            private int doorCost;
+
+            void add(int stop, long by, int extra) {
+                isPossible[stop] = true;
+                latest[stop] = by;
+                cost[stop] = costOf(extra);
+                stops.add(stop);
+            }
+
+            void addDoor(long at, int extra) {
+                atDoor = at;
+                doorCost = costOf(extra);
+            }
+
+            Lift best() {
+                Trip before = stops.size == 0 ? null : wayTo(stops.trim());
+                if (before != null && before.rideCount() > 0) {
+                    meetOnTheWay(before);
+                }
+                if (before == null && atDoor == 0) {
+                    return null;
+                }
+                Lift lift = new Lift();
+                if (before == null
+                        || atDoor > 0
+                                && atDoor - doorCost
+                                        >= before.departure() - Planner.SMALL_CHANGE_COST * before.rideCount()) {
+                    lift.carAt = atDoor;
+                    lift.meetBy = atDoor;
+                    lift.leaveAt = atDoor;
+                    lift.driverLeaves = atDoor - startToDoor;
+                    return lift;
+                }
+                lift.before = before;
+                lift.meetAt = before.legs.get(before.legs.size() - 1).toStop;
+                int drive = fromStart[lift.meetAt];
+                lift.carAt = isFlexible ? Math.max(before.arrival(), carAt(drive)) : carAt(drive);
+                lift.meetBy = isFlexible ? before.arrival() : latest[lift.meetAt];
+                lift.leaveAt = before.departure();
+                lift.driverLeaves = lift.carAt - drive;
+                return lift;
+            }
+
+            /** The way to the stop that lets the user leave last. */
+            private Trip wayTo(int[] stops) {
+                long[] goals = new long[stops.length];
+                long[] times = new long[stops.length];
+                for (int i = 0; i < stops.length; i++) {
+                    times[i] = latest[stops[i]];
+                    goals[i] = times[i] - cost[stops[i]];
+                }
+                Trip way = planner.latestTo(stops, goals, times, from[0], from[1], earliest);
+                return way != null ? way : planner.latestTo(stops, times, times, from[0], from[1], earliest);
+            }
+
+            /**
+             * After the last bus there may be time to walk to where the car passes anyway, such as the
+             * other side of the road.
+             */
+            private void meetOnTheWay(Trip before) {
+                Trip.Leg last = before.legs.get(before.legs.size() - 1);
+                IntList walks = planner.walksFrom(last.fromStop);
+                int best = Integer.MAX_VALUE;
+                int chosen = -1;
+                for (int i = 0; i < walks.size; i += 2) {
+                    int stop = walks.items[i];
+                    int walk = walks.items[i + 1];
+                    if (isPossible[stop] && last.from + walk <= latest[stop] && walk + cost[stop] < best) {
+                        best = walk + cost[stop];
+                        chosen = i;
+                    }
+                }
+                if (chosen >= 0) {
+                    planner.endAt(before, walks.items[chosen], walks.items[chosen + 1]);
+                }
+            }
+
+            private int costOf(int extra) {
+                return extra + CROSSING_WEIGHT * Math.min(extra, CROSSING_SECONDS);
+            }
         }
     }
 }

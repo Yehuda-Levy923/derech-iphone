@@ -9,6 +9,9 @@ import java.util.Arrays;
 final class Roads {
     static final int UNREACHABLE = 1 << 29;
 
+    // Smaller differences in the driver's way aren't worth following up.
+    private static final int WAY_STEP = 30;
+
     // The road network, as driven by buses.
     private static Timetable graphTimetable;
     // Start offsets, targets and seconds, then the same for the reversed graph.
@@ -108,210 +111,186 @@ final class Roads {
 
     /** Driving times from a point to every stop, or from every stop to the point. */
     static int[] drives(Timetable timetable, double[] point, boolean toward) {
-        int[] start = new int[timetable.stopCount() + 1];
-        Arrays.fill(start, UNREACHABLE);
-        start[start.length - 1] = 0;
-        return drives(timetable, start, point, toward, 0);
+        Queue queue = new Queue();
+        IntList near = stopsAround(timetable, point);
+        for (int k = 0; k < near.size; k += 2) {
+            queue.push(near.items[k + 1], near.items[k]);
+        }
+        return drives(timetable, queue, toward);
     }
 
     /** Driving times from every stop to one of them. */
     static int[] drivesTo(Timetable timetable, int stop) {
-        int[] start = new int[timetable.stopCount() + 1];
-        Arrays.fill(start, UNREACHABLE);
-        start[stop] = 0;
-        return drives(timetable, start, null, true, 0);
+        Queue queue = new Queue();
+        queue.push(0, stop);
+        return drives(timetable, queue, true);
     }
 
-    /**
-     * When a passenger can be at each stop who can get into the car at many places and stays in it for
-     * a while.
-     *
-     * @param joinedAt when they can get in at each stop, in seconds, and last at the point
-     * @param shortest how long they stay in the car at least
-     */
-    static int[] rides(Timetable timetable, int[] joinedAt, double[] point, int shortest) {
-        return drives(timetable, joinedAt, point, false, shortest);
-    }
-
-    private static int[] drives(Timetable timetable, int[] start, double[] point, boolean toward, int shortest) {
+    private static int[] drives(Timetable timetable, Queue queue, boolean toward) {
         int[][] graph = graph(timetable);
         int[] starts = graph[toward ? 3 : 0];
         int[] to = graph[toward ? 4 : 1];
         int[] edgeSeconds = graph[toward ? 5 : 2];
-        int n = timetable.stopCount();
-        int[] seconds = new int[n];
+        int[] seconds = new int[timetable.stopCount()];
         Arrays.fill(seconds, UNREACHABLE);
-        // Someone who comes by later can still be the first to have been in the car for long enough,
-        // but only if they got in earlier.
-        int[] earliestJoined = new int[n];
-        Arrays.fill(earliestJoined, UNREACHABLE);
-        Queue queue = new Queue();
-        for (int stop = 0; stop < n; stop++) {
-            if (start[stop] < UNREACHABLE) {
-                queue.push(start[stop], start[stop], stop);
-            }
-        }
-        if (point != null && start[n] < UNREACHABLE) {
-            IntList near = stopsAround(timetable, point);
-            for (int k = 0; k < near.size; k += 2) {
-                queue.push(start[n] + near.items[k + 1], start[n], near.items[k]);
-            }
-        }
         while (queue.size > 0) {
             long first = queue.pop();
-            int stop = (int) (first & 0xffff);
-            int joined = (int) (first >>> 16 & 0xffffff);
-            int time = (int) (first >>> 40);
-            if (seconds[stop] < UNREACHABLE || joined >= earliestJoined[stop]) {
+            int stop = (int) first;
+            int time = (int) (first >>> 32);
+            if (seconds[stop] < UNREACHABLE) {
                 continue;
             }
-            earliestJoined[stop] = joined;
-            if (time - joined >= shortest) {
-                seconds[stop] = time;
-            }
+            seconds[stop] = time;
             for (int edge = starts[stop]; edge < starts[stop + 1]; edge++) {
-                if (seconds[to[edge]] == UNREACHABLE) {
-                    queue.push(time + edgeSeconds[edge], joined, to[edge]);
-                }
+                queue.push(time + edgeSeconds[edge], to[edge]);
             }
             // Stops of other lines on the same road.
-            for (int link = timetable.footStart[stop];
-                    link < timetable.footStart[stop + 1] && timetable.footMetres[link] <= 250;
-                    link++) {
-                if (seconds[timetable.footStop[link]] == UNREACHABLE) {
-                    queue.push(time + sideStreetSeconds(timetable.footMetres[link]), joined, timetable.footStop[link]);
-                }
+            for (int link = timetable.footStart[stop]; isSameRoad(timetable, stop, link); link++) {
+                queue.push(time + sideStreetSeconds(timetable.footMetres[link]), timetable.footStop[link]);
             }
         }
         return seconds;
     }
 
+    private static boolean isSameRoad(Timetable timetable, int stop, int link) {
+        return link < timetable.footStart[stop + 1] && timetable.footMetres[link] <= 250;
+    }
+
     /**
-     * Rides with a driver who comes whenever the passenger does, as long as the driver's whole way isn't
-     * too long. The last stop stands for a point. It also works from the end of the ride, with time
-     * running backwards.
+     * When a passenger can be at each stop who can get into the car at many places, while the driver's
+     * whole way is limited. Backwards, it starts at where they get out.
+     *
+     * @param joinedAt when they can get in at each stop, in seconds, and last at the point
+     * @param wayThere how far the driver has come until each of these
+     * @param wayOn how far the driver has to go on from each stop
+     * @param longestWay the limit for the two and the ride between them
+     * @param along how far along the driver's way each stop is, and last the point
+     * @param shortest how far along it they have to come at least
      */
-    static final class SharedRides {
-        /** When the passenger can be at each stop at the soonest, and how far the driver has driven then. */
+    static int[] rides(
+            Timetable timetable,
+            int[] joinedAt,
+            int[] wayThere,
+            double[] point,
+            boolean toward,
+            int[] wayOn,
+            int longestWay,
+            int[] along,
+            int shortest) {
+        int[][] graph = graph(timetable);
+        int[] starts = graph[toward ? 3 : 0];
+        int[] to = graph[toward ? 4 : 1];
+        int[] edgeSeconds = graph[toward ? 5 : 2];
+        int n = timetable.stopCount();
+        Passengers passengers = new Passengers(wayOn, longestWay, along, shortest);
+        for (int stop = 0; stop < n; stop++) {
+            if (joinedAt[stop] < UNREACHABLE) {
+                passengers.offer(stop, joinedAt[stop], along[stop], wayThere[stop]);
+            }
+        }
+        if (joinedAt[n] < UNREACHABLE) {
+            IntList near = stopsAround(timetable, point);
+            for (int k = 0; k < near.size; k += 2) {
+                int drive = near.items[k + 1];
+                passengers.offer(near.items[k], joinedAt[n] + drive, along[n], wayThere[n] + drive);
+            }
+        }
+        while (passengers.queue.size > 0) {
+            int label = (int) passengers.queue.pop();
+            int time = passengers.time.items[label];
+            int stop = passengers.stop.items[label];
+            if (!passengers.accept(label)) {
+                continue;
+            }
+            int start = passengers.start.items[label];
+            int way = passengers.way.items[label];
+            for (int edge = starts[stop]; edge < starts[stop + 1]; edge++) {
+                passengers.offer(to[edge], time + edgeSeconds[edge], start, way + edgeSeconds[edge]);
+            }
+            for (int link = timetable.footStart[stop]; isSameRoad(timetable, stop, link); link++) {
+                int drive = sideStreetSeconds(timetable.footMetres[link]);
+                passengers.offer(timetable.footStop[link], time + drive, start, way + drive);
+            }
+        }
+        return passengers.seconds;
+    }
+
+    /**
+     * The passengers that can be at each stop, by time. One who comes by later still counts if the
+     * driver has come a shorter way, or if this one got in earlier along it.
+     */
+    private static final class Passengers {
+        final Queue queue = new Queue();
+        final IntList stop = new IntList(1 << 12);
+        final IntList time = new IntList(1 << 12);
+        // How far along the way they got in.
+        final IntList start = new IntList(1 << 12);
+        final IntList way = new IntList(1 << 12);
         final int[] seconds;
+        // The last one accepted at each stop, and the one before each.
+        private final int[] last;
+        private final IntList previous = new IntList(1 << 12);
+        private final int[] wayOn;
+        private final int longestWay;
+        private final int[] along;
+        private final int shortest;
 
-        final int[] driven;
-
-        /**
-         * @param joinedAt when the passenger can get in at each stop, and last at {@code start}
-         * @param drivenBefore how far the driver has driven then
-         * @param left the driver's way from each stop, and last from {@code goal}
-         * @param drive how long the drive between each stop and {@code goal} takes, and last from {@code start}
-         * @param most how long the driver's whole way can be
-         * @param shortest how long the passenger stays in the car at least
-         */
-        SharedRides(
-                Timetable timetable,
-                int[] joinedAt,
-                int[] drivenBefore,
-                double[] start,
-                int[] left,
-                double[] goal,
-                int[] drive,
-                int most,
-                int shortest,
-                boolean isBackward) {
-            int[][] graph = graph(timetable);
-            int[] starts = graph[isBackward ? 3 : 0];
-            int[] to = graph[isBackward ? 4 : 1];
-            int[] edgeSeconds = graph[isBackward ? 5 : 2];
-            int n = timetable.stopCount();
-            seconds = new int[n + 1];
-            driven = new int[n + 1];
+        Passengers(int[] wayOn, int longestWay, int[] along, int shortest) {
+            this.wayOn = wayOn;
+            this.longestWay = longestWay;
+            this.along = along;
+            this.shortest = shortest;
+            seconds = new int[wayOn.length];
+            last = new int[wayOn.length];
             Arrays.fill(seconds, UNREACHABLE);
-            // A later arrival still counts if the driver's way to it is shorter than that of those who came
-            // by sooner, or if they haven't been in the car for long enough.
-            int[] shortestWay = new int[n];
-            Arrays.fill(shortestWay, UNREACHABLE);
-            // Who came by each stop too soon after getting in: the one before, where they got in, the
-            // driver's way and the ride so far.
-            int[] lastVisit = new int[n];
-            Arrays.fill(lastVisit, -1);
-            IntList visits = new IntList(1 << 14);
-            int[] toGoal = new int[n];
-            Arrays.fill(toGoal, UNREACHABLE);
-            IntList near = stopsAround(timetable, goal);
-            for (int i = 0; i < near.size; i += 2) {
-                toGoal[near.items[i]] = near.items[i + 1];
-            }
-            Queue queue = new Queue();
-            for (int stop = 0; stop < n; stop++) {
-                if (joinedAt[stop] < UNREACHABLE) {
-                    queue.push(joinedAt[stop], stop, stop);
-                }
-            }
-            if (joinedAt[n] < UNREACHABLE) {
-                near = stopsAround(timetable, start);
-                for (int i = 0; i < near.size; i += 2) {
-                    queue.push(joinedAt[n] + near.items[i + 1], n, near.items[i]);
-                }
-            }
-            while (queue.size > 0) {
-                long first = queue.pop();
-                int stop = (int) (first & 0xffff);
-                int joined = (int) (first >>> 16 & 0xffffff);
-                int time = (int) (first >>> 40);
-                int way = time - joinedAt[joined] + drivenBefore[joined];
-                int ride = time - joinedAt[joined];
-                boolean isNew = way + left[stop] <= most && way < shortestWay[stop];
-                for (int visit = lastVisit[stop]; visit >= 0 && isNew; visit = visits.items[visit]) {
-                    // Driving around to make the ride longer doesn't count.
-                    isNew = visits.items[visit + 1] != joined
-                            && (ride >= shortest || visits.items[visit + 2] > way || visits.items[visit + 3] < ride);
-                }
-                if (!isNew) {
-                    continue;
-                }
-                if (ride >= shortest) {
-                    shortestWay[stop] = way;
-                    reach(stop, time, way);
-                } else {
-                    visits.add(lastVisit[stop]);
-                    lastVisit[stop] = visits.size - 1;
-                    visits.add(joined);
-                    visits.add(way);
-                    visits.add(ride);
-                }
-                int end = time + toGoal[stop];
-                if (ride + toGoal[stop] >= shortest && drive[joined] >= shortest && way + toGoal[stop] + left[n] <= most) {
-                    reach(n, end, way + toGoal[stop]);
-                }
-                for (int edge = starts[stop]; edge < starts[stop + 1]; edge++) {
-                    queue.push(time + edgeSeconds[edge], joined, to[edge]);
-                }
-                // Stops of other lines on the same road.
-                for (int link = timetable.footStart[stop];
-                        link < timetable.footStart[stop + 1] && timetable.footMetres[link] <= 250;
-                        link++) {
-                    queue.push(
-                            time + sideStreetSeconds(timetable.footMetres[link]), joined, timetable.footStop[link]);
-                }
+            Arrays.fill(last, -1);
+        }
+
+        void offer(int at, int reachedAt, int startedAt, int wayThere) {
+            if (wayThere + wayOn[at] <= longestWay && !isBeaten(at, startedAt, wayThere)) {
+                queue.push(reachedAt, stop.size);
+                stop.add(at);
+                time.add(reachedAt);
+                start.add(startedAt);
+                way.add(wayThere);
+                previous.add(-1);
             }
         }
 
-        private void reach(int stop, int time, int way) {
-            if (time < seconds[stop]) {
-                seconds[stop] = time;
-                driven[stop] = way;
+        boolean accept(int label) {
+            int at = stop.items[label];
+            if (isBeaten(at, start.items[label], way.items[label])) {
+                return false;
             }
+            previous.items[label] = last[at];
+            last[at] = label;
+            if (seconds[at] == UNREACHABLE && along[at] - start.items[label] >= shortest) {
+                seconds[at] = time.items[label];
+            }
+            return true;
+        }
+
+        private boolean isBeaten(int at, int startedAt, int wayThere) {
+            for (int label = last[at]; label >= 0; label = previous.items[label]) {
+                if (way.items[label] / WAY_STEP <= wayThere / WAY_STEP
+                        && (start.items[label] <= startedAt || along[at] - start.items[label] >= shortest)) {
+                    return true;
+                }
+            }
+            return false;
         }
     }
 
-    /** A heap of times, each with when or where the car was joined and the stop, which takes the earliest first. */
+    /** A heap of numbers with the time each is for, which takes the earliest first. */
     private static final class Queue {
         private long[] heap = new long[1 << 12];
         int size;
 
-        void push(int time, int joined, int stop) {
+        void push(int time, int number) {
             if (size == heap.length) {
                 heap = Arrays.copyOf(heap, size * 2);
             }
-            long value = (long) time << 40 | (long) joined << 16 | stop;
+            long value = (long) time << 32 | number;
             int index = size++;
             while (index > 0 && heap[(index - 1) / 2] > value) {
                 heap[index] = heap[(index - 1) / 2];

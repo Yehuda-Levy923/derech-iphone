@@ -96,38 +96,55 @@ public class LiftPlannerTest {
         assertEquals(600, lift.detourSeconds, 60);
     }
 
-    private static List<LiftPlanner.Lift> meeting(
-            Timetable timetable, double[] from, double[] to, int detour, String when, boolean arriveBy) {
+    private static LiftPlanner meeting(Timetable timetable, double[] from, double[] to) {
         Planner planner = new Planner(timetable, new Planner.Options(), null, at("07:00"));
-        return new LiftPlanner(timetable, planner, from, ROAD_START, ROAD_END, to, detour)
-                .meeting(at(when), arriveBy, at("07:00"));
+        return new LiftPlanner(timetable, planner, from, ROAD_START, ROAD_END, to, 60);
     }
 
     @Test
-    public void driverSetsOffToArriveWithTheUser() throws IOException {
-        Timetable timetable = feed.line("feeder", "daily", new int[] {8, 2}, 10, "07:20", "07:40", "08:00")
+    public void theDriverComesWhenTheUserArrives() throws IOException {
+        Timetable timetable = feed.line("feeder", "daily", new int[] {8, 2}, 10, "07:20", "07:40")
                 .build();
 
-        LiftPlanner.Lift lift = meeting(timetable, WEST, ROAD_END, 60, "07:05", false).get(0);
+        LiftPlanner.Lift lift = meeting(timetable, WEST, ROAD_END)
+                .meeting(at("07:00"), at("07:00"))
+                .get(0);
 
         assertEquals(2, timetable.stopCode[lift.meetAt]);
-        assertEquals("takes the first bus", at("07:30"), lift.carAt, 30);
+        assertEquals(at("07:30"), lift.meetBy, 30);
+        assertEquals(lift.meetBy, lift.carAt);
         assertEquals(at("07:20"), lift.driverLeaves, 30);
-        assertEquals(lift.before.arrival(), lift.carAt);
-        assertEquals(at("07:50"), lift.arriveAtStop, 60);
+        assertNull("stays in the car to the end", lift.trip);
     }
 
     @Test
-    public void waitsIfTheDriverCannotBeThereYet() throws IOException {
+    public void theDriverNeverSetsOffInThePast() throws IOException {
         Timetable timetable =
-                feed.line("feeder", "daily", new int[] {8, 3}, 5, "07:05", "07:40").build();
+                feed.line("feeder", "daily", new int[] {8, 2}, 10, "07:20").build();
 
-        LiftPlanner.Lift lift = meeting(timetable, WEST, ROAD_END, 60, "07:00", false).get(0);
+        LiftPlanner.Lift lift = meeting(timetable, WEST, ROAD_END)
+                .meeting(at("07:15"), at("07:25"))
+                .get(0);
 
-        assertEquals(3, timetable.stopCode[lift.meetAt]);
-        assertEquals(at("07:05"), lift.leaveAt, 60);
-        assertEquals(at("07:00"), lift.driverLeaves);
-        assertEquals(at("07:20"), lift.carAt, 30);
+        assertEquals(at("07:25"), lift.driverLeaves);
+        assertEquals("the user waits for the car", at("07:35"), lift.carAt, 30);
+        assertEquals(at("07:30"), lift.meetBy, 30);
+    }
+
+    @Test
+    public void leavesAsLateAsPossibleToArriveByATime() throws IOException {
+        Timetable timetable = feed.line("feeder", "daily", new int[] {8, 2}, 10, "07:20", "07:40", "08:00", "08:20")
+                .line("onward", "daily", new int[] {3, 9}, 10, "08:22", "08:40")
+                .build();
+
+        LiftPlanner.Lift lift = meeting(timetable, WEST, EAST)
+                .meetingToArriveBy(at("09:00"), at("07:00"))
+                .get(0);
+
+        assertEquals(at("08:00"), lift.leaveAt, 30);
+        assertEquals(at("08:00"), lift.driverLeaves, 30);
+        assertEquals(at("08:50"), lift.arrive(), 30);
+        assertEquals(3, timetable.stopCode[lift.stop]);
     }
 
     @Test
@@ -136,33 +153,21 @@ public class LiftPlannerTest {
                 .line("onward", "daily", new int[] {3, 9}, 10, "08:40")
                 .build();
 
-        LiftPlanner.Lift lift = meeting(timetable, WEST, EAST, 60, "07:00", false).get(0);
+        LiftPlanner.Lift lift = meeting(timetable, WEST, EAST)
+                .meeting(at("07:00"), at("07:00"))
+                .get(0);
 
         assertEquals(3, timetable.stopCode[lift.stop]);
         assertEquals("08:20 would be too tight", at("08:00"), lift.leaveAt, 30);
     }
 
     @Test
-    public void arrivesByATime() throws IOException {
-        Timetable timetable = feed.line("feeder", "daily", new int[] {8, 2}, 10, "07:20", "07:40", "08:00", "08:20")
-                .build();
+    public void findsNothingToArriveByATimeThatIsTooSoon() throws IOException {
+        Timetable timetable =
+                feed.line("feeder", "daily", new int[] {8, 2}, 10, "07:20").build();
 
-        LiftPlanner.Lift lift = meeting(timetable, WEST, ROAD_END, 60, "08:40", true).get(0);
-
-        assertEquals(at("08:00"), lift.leaveAt, 30);
-        assertEquals(at("08:00"), lift.driverLeaves, 30);
-        assertTrue(lift.arrive() <= at("08:40"));
-        assertTrue(meeting(timetable, WEST, ROAD_END, 60, "07:30", true).isEmpty());
-    }
-
-    @Test
-    public void getsInAtTheDoorWhenTheDriverCanBeThere() throws IOException {
-        double[] nearSecondStop = {SECOND_STOP[0], SECOND_STOP[1] + 0.01};
-
-        LiftPlanner.Lift lift = meeting(feed.build(), nearSecondStop, ROAD_END, 600, "07:00", false).get(0);
-
-        assertNull(lift.before);
-        assertEquals(at("07:13"), lift.leaveAt, 120);
-        assertEquals(at("07:00"), lift.driverLeaves, 120);
+        assertTrue(meeting(timetable, WEST, ROAD_END)
+                .meetingToArriveBy(at("07:30"), at("07:00"))
+                .isEmpty());
     }
 }

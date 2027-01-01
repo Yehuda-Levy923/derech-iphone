@@ -198,7 +198,7 @@ export function openLift({ from, to, ends, when, arriveBy, isNewDriver }) {
         h('div.pad.small.muted', { style: 'padding-bottom:0' }, answer.alone),
         h('div.divided', null, answer.lifts.map(answer.isJoining ? joining : together)),
         h('div.pad.small.muted', null, answer.isJoining
-          ? `Driving times are estimates without traffic. Agree on the place with the driver${answer.isMeeting ? '.' : ', and be there 5 to 15 min early.'}`
+          ? `Driving times are estimates without traffic. Agree on the place with the driver${answer.isMeeting ? '. The car may come a few minutes after you.' : ', and be there 5 to 15 min early.'}`
           : "Driving times don't include traffic, so 5 to 15 min are added before the bus."),
       ]);
   }
@@ -232,23 +232,25 @@ export function openLift({ from, to, ends, when, arriveBy, isNewDriver }) {
 
   function joining(lift, i) {
     const { before, after } = lift;
-    const driverLeaves = answer.isMeeting && h('div.medium', null, `The driver sets off at ${lift.driverLeaves}`);
+    const times = answer.isMeeting
+      ? [
+        h('div', null, `Leave at ${lift.leaveAt}`, before && `, you're there at ${before.meetBy}`),
+        h('div.medium', null, `The driver sets off at ${lift.driverLeaves}`),
+        lift.isCarLater && h('div.small.muted', null, `The car is there around ${lift.carAt}`),
+      ]
+      : before
+        ? [
+          h('div', null, `Leave at ${lift.leaveAt}, be there by ${before.meetBy}`),
+          h('div.small.muted', null, `The car should pass around ${lift.carAt}`),
+        ]
+        : h('div.small.muted', null, `The car should be there around ${lift.carAt}`);
     return h('div', null,
       h('div.item', { style: 'padding-bottom:4px' }, summary(lift, !i),
         h('div', { style: 'margin-top:8px' }, chips([...before?.chips || [], { ride: lift.ride }, ...after?.chips || []]))),
-      part(before, 'padding:8px 16px', before
-        ? [
-          place(i ? 'Or get in at ' : 'Get in at ', before.stop),
-          h('div', null, `Leave at ${before.leaveAt}, be there ${answer.isMeeting ? 'around' : 'by'} ${before.meetBy}`),
-          driverLeaves,
-          (!answer.isMeeting || lift.isCarLater) && h('div.small.muted', null, `The car should pass around ${lift.carAt}`),
-          firstRide(before),
-        ]
-        : [
-          h('div.accent.medium', { style: 'font-size:18px' }, from.here ? 'Get in where you are' : ['Get in at ', h('bdi', null, from.name)]),
-          driverLeaves,
-          h('div.small.muted', null, `The car should be there around ${lift.carAt}`),
-        ]),
+      part(before, 'padding:8px 16px',
+        before ? place(i ? 'Or get in at ' : 'Get in at ', before.stop)
+          : h('div.accent.medium', { style: 'font-size:18px' }, from.here ? 'Get in where you are' : ['Get in at ', h('bdi', null, from.name)]),
+        times, firstRide(before)),
       part(after, 'padding:8px 16px 14px', getOut(lift, 'Get out at '), h('div.small.muted', null, lift.inTheCar), firstRide(after)));
   }
 
