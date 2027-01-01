@@ -74,10 +74,9 @@ let walkStatus = '';
 
 /** When the walking server last answered, as someone may wonder why walks are only a guess. */
 async function checkWalkServer() {
-  const { answeredAt, isResting, trace } = await walkServer();
+  const { answeredAt, isResting } = await walkServer();
   walkStatus = isResting ? ". It isn't answering now"
     : answeredAt ? `. It last answered at ${new Date(answeredAt * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : '';
-  if (location.hash === '#walks') walkStatus += ` ${trace.join(' | ')}`;
 }
 
 const openMore = () => checkWalkServer().then(() => openPage('More settings', draw => {

@@ -15,7 +15,6 @@ let snapshot = '';
 let problem = '';
 let delaysKeptAt = 0;
 const router = { turn: Promise.resolve(), nextAt: 0, restUntil: 0, failures: 0, answeredAt: 0, isOff: 0 };
-const trace = [];
 let measuring = 0;
 let measured = Promise.resolve();
 
@@ -170,15 +169,11 @@ async function askRouter(request) {
   let response, body;
   for (const [tried, patience] of PATIENCE.entries()) {
     await routerTurn();
-    const began = Date.now();
-    const note = result => trace.push(`${new Date(began).toISOString().slice(14, 21)} ${request.slice(0, 5)} ${result} ${Date.now() - began}ms`);
     try {
       response = await fetch(ROUTER + request, { signal: AbortSignal.timeout?.(patience) });
       body = response.ok ? await response.arrayBuffer() : null;
-      note(response.status);
       break;
     } catch (error) {
-      note(error.name);
       if (navigator.onLine && tried < PATIENCE.length - 1) continue;
       restRouter(20);
       throw error;
@@ -280,7 +275,7 @@ const jobs = {
     await files.delete(new URL('doors', DATA));
     use('doors', '', new ArrayBuffer(0));
   },
-  walkServer: () => ({ answeredAt: router.answeredAt, isResting: Date.now() < router.restUntil, trace }),
+  walkServer: () => ({ answeredAt: router.answeredAt, isResting: Date.now() < router.restUntil }),
 };
 
 onmessage = async ({ data: { id, job, question, args } }) => {
